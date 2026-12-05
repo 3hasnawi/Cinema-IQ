@@ -34,6 +34,8 @@ struct MediaOption: Identifiable, Hashable {
     @Published private(set) var mode: IPTVPlaybackMode
     @Published private(set) var lastFailure: PlaybackFailure?
     private var currentURL: URL?
+    /// VLC's network cache for the next compatibility open; live sessions raise it after disruptions.
+    var networkCaching = 1000
     private var maximumHeight: Int?
     private var preferredBandwidth: Double = 0
     private var highest = false
@@ -253,7 +255,7 @@ struct MediaOption: Identifiable, Hashable {
         if subtitleID?.hasPrefix("emb:") == true { subtitleID = nil }
         guard let url = currentURL else { return }
         buffering = true
-        compatibility.open(url: url, resume: resume, rate: rate, playing: shouldPlay, audioID: chosenAudio, subtitleID: chosenSubtitle, maximumHeight: maximumHeight, highest: highest) { [weak self] value in
+        compatibility.open(url: url, resume: resume, rate: rate, playing: shouldPlay, audioID: chosenAudio, subtitleID: chosenSubtitle, maximumHeight: maximumHeight, highest: highest, networkCaching: networkCaching) { [weak self] value in
             guard let self, usesCompatibility else { return }
             let nextPosition = pendingMovieSeek ?? value.position
             if position != nextPosition { position = nextPosition }
