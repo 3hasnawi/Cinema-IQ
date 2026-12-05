@@ -22,4 +22,10 @@ final class IPTVReconnectPolicyTests: XCTestCase {
         XCTAssertFalse(IPTVReconnectPolicy.allowed(active: true, pausedByUser: true))
         XCTAssertTrue(IPTVReconnectPolicy.allowed(active: true, pausedByUser: false))
     }
+    func testNetworkCachingGrowsWithDisruptionsAndStaysBounded() {
+        XCTAssertEqual(IPTVReconnectPolicy.networkCaching(disruptions: 0), 1000)
+        XCTAssertEqual(IPTVReconnectPolicy.networkCaching(disruptions: 2), 2500)
+        XCTAssertEqual(IPTVReconnectPolicy.networkCaching(disruptions: 9), 4000)
+        XCTAssertEqual(IPTVReconnectPolicy.networkCaching(disruptions: -1), 1000)
+    }
 }

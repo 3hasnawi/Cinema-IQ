@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import AVFoundation
+import Network
 import CinemaCore
 
 /// One AVPlayer for the entire live session. Channel changes cancel stale work and never write movie progress.
@@ -53,6 +54,16 @@ import CinemaCore
     private var qualityTask: Task<Void, Never>?
     private var generation = UUID()
     private var attached = false
+    /// A live channel that stops advancing is reconnected after this long, even while the engine still reports playing.
+    private static let frozenTimeout: TimeInterval = 12
+    /// Buffering longer than this starts a reconnect, so a stalled channel does not show a spinner for half a minute.
+    private static let stallTimeout: Duration = .seconds(10)
+    private var lastProgress = Date()
+    private var progressWatch: Task<Void, Never>?
+    private var pathMonitor: NWPathMonitor?
+    private var online = true
+    /// Recent interruptions; raises the VLC buffer for the next open and resets after a stable stretch.
+    private var disruptions = 0
     /// Watching changes the displayed Recent ranking. Keep surfing in its entry order
     /// until the user chooses another section, while resolving live catalog objects.
     private var recentSurfIDs: [String]?
@@ -91,6 +102,7 @@ import CinemaCore
             if value { self.store?.noteWatched(self.channel) }; self.transportChanged()
         }.store(in: &observers)
         controller.$buffering.removeDuplicates().sink { [weak self] in self?.buffering = $0; self?.transportChanged() }.store(in: &observers)
+        controller.$position.removeDuplicates().sink { [weak self] _ in self?.lastProgress = Date() }.store(in: &observers)
         controller.$ended.removeDuplicates().sink { [weak self] value in
             guard let self else { return }; ended = value
             if value && automaticallyReconnect { recover(.unknown) }
@@ -110,6 +122,7 @@ import CinemaCore
     }
     func attach(_ store: IPTVStore) {
         guard !attached else { return }; attached = true; active = true; pausedByUser = false; self.store = store
+        startNetworkWatch()
         catalogObserver = store.$catalog.sink { [weak self] catalog in
             guard let self else { return }
             self.channels = catalog.channels.filter { $0.sourceID == self.sourceID }
@@ -154,6 +167,7 @@ import CinemaCore
         var media = Media(id: next.id, title: next.name); media.overview = next.group
         let language = UserDefaults.standard.string(forKey: "ios.subtitle.language.v1") ?? "ar"
         controller.resetSubtitles(preferred: language == "off" ? nil : language)
+        controller.networkCaching = IPTVReconnectPolicy.networkCaching(disruptions: disruptions)
         controller.open(media, url: url, resume: 0) { _, _, _ in }
         // Retain the existing TV default and the user's session choice across channel changes.
         controller.setQuality(maximumHeight: maximumHeight, highest: prefersHighestQuality)
@@ -216,41 +230,82 @@ import CinemaCore
     private func cancelRecovery() {
         recoveryID = UUID(); retryTask?.cancel(); retryTask = nil
         renewalTask?.cancel(); renewalTask = nil; watchdogTask?.cancel(); watchdogTask = nil; stableTask?.cancel(); stableTask = nil
+        progressWatch?.cancel(); progressWatch = nil
     }
     private func transportChanged() {
         guard automaticallyReconnect else { return }
         if playing && !buffering {
             retrying = false; retryTask?.cancel(); retryTask = nil
             watchdogTask?.cancel(); watchdogTask = nil
+            startProgressWatch()
             if stableTask == nil {
                 let token = generation
                 stableTask = Task { @MainActor [weak self] in
                     do { try await Task.sleep(for: .seconds(30)) } catch { return }
                     guard let self, generation == token, playing, !buffering else { return }
-                    attempts = 0; renewedLink = false; stableTask = nil
+                    attempts = 0; renewedLink = false; disruptions = 0; stableTask = nil
                 }
             }
         } else {
             stableTask?.cancel(); stableTask = nil
+            progressWatch?.cancel(); progressWatch = nil
             if buffering && watchdogTask == nil && IPTVReconnectPolicy.allowed(active: active, pausedByUser: pausedByUser) {
                 let token = generation
                 watchdogTask = Task { @MainActor [weak self] in
-                    do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                    do { try await Task.sleep(for: Self.stallTimeout) } catch { return }
                     guard let self, generation == token, buffering else { return }
                     watchdogTask = nil; recover(.timeout)
                 }
             }
         }
     }
-    private func recover(_ failure: PlaybackFailure) {
-        guard automaticallyReconnect, attached, retryTask == nil,
+    /// Engines can keep reporting "playing" while the picture is frozen. Position progress is the only reliable signal.
+    private func startProgressWatch() {
+        guard progressWatch == nil else { return }
+        lastProgress = Date()
+        let token = generation
+        progressWatch = Task { @MainActor [weak self] in
+            while true {
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                guard let self, generation == token else { return }
+                guard playing && !buffering else { progressWatch = nil; return }
+                if Date().timeIntervalSince(lastProgress) >= Self.frozenTimeout {
+                    progressWatch = nil; recover(.timeout); return
+                }
+            }
+        }
+    }
+    private func startNetworkWatch() {
+        guard automaticallyReconnect, pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let reachable = path.status == .satisfied
+            Task { @MainActor in self?.networkChanged(reachable) }
+        }
+        monitor.start(queue: DispatchQueue(label: "cinema.iptv.network"))
+        pathMonitor = monitor
+    }
+    /// While the network is down, retries would only burn attempts. On return, reconnect at once unless playback is healthy.
+    private func networkChanged(_ reachable: Bool) {
+        let wasOnline = online
+        online = reachable
+        guard automaticallyReconnect, reachable, !wasOnline, attached, active, !pausedByUser, !tuning else { return }
+        let healthy = playing && !buffering && Date().timeIntervalSince(lastProgress) < Self.frozenTimeout
+        guard !healthy else { return }
+        retryTask?.cancel(); retryTask = nil; retrying = false
+        recover(controller.lastFailure ?? .unknown, immediate: true)
+    }
+    private func recover(_ failure: PlaybackFailure, immediate: Bool = false) {
+        guard automaticallyReconnect, attached, online, retryTask == nil,
               IPTVReconnectPolicy.allowed(active: active, pausedByUser: pausedByUser),
               let plan = IPTVReconnectPolicy.retry(failure, attempts: attempts) else { return }
         let token = generation, requested = channel, request = UUID(); recoveryID = request
         retrying = true; problem = nil
+        disruptions = min(disruptions + 1, 3)
         watchdogTask?.cancel(); watchdogTask = nil
+        progressWatch?.cancel(); progressWatch = nil
         retryTask = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .seconds(plan.delay)) } catch { return }
+            do { try await Task.sleep(for: .seconds(immediate ? 0 : plan.delay)) } catch { return }
             guard let self, generation == token, recoveryID == request,
                   IPTVReconnectPolicy.allowed(active: active, pausedByUser: pausedByUser) else { return }
             if plan.renewLink && !renewedLink, let store {
@@ -292,6 +347,7 @@ import CinemaCore
     }
     func close() {
         attached = false; active = false; generation = UUID(); tuneTask?.cancel(); cancelRecovery(); qualityTask?.cancel()
+        pathMonitor?.cancel(); pathMonitor = nil
         catalogObserver?.cancel(); controller.close()
         recentSurfIDs = nil
     }

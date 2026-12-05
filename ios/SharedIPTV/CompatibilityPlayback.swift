@@ -64,7 +64,7 @@ import CinemaCore
     }
 
     func open(url: URL, resume: Double, rate: Float, playing: Bool, audioID: String?, subtitleID: String?, maximumHeight: Int?, highest: Bool,
-              update: @escaping (Snapshot) -> Void) {
+              networkCaching: Int = 1000, update: @escaping (Snapshot) -> Void) {
         close(); let token = UUID(); generation = token
         self.update = update; wantsPlay = playing; desiredRate = rate; clockStarted = false
         diagnostic("open queued")
@@ -76,7 +76,7 @@ import CinemaCore
             diagnostic("shutdown queue drained")
             let value = VLCMediaPlayer(options: ["--quiet", "--no-video-title-show"])
             let media = VLCMedia(url: url)
-            var options: [String: Any] = ["network-caching": 1000]
+            var options: [String: Any] = ["network-caching": networkCaching]
             if resume.isFinite && resume > 0 { options["start-time"] = resume }
             if !wantsPlay { options["start-paused"] = true }
             if let maximumHeight { options["adaptive-maxheight"] = maximumHeight }

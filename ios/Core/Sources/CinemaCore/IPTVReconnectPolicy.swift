@@ -11,4 +11,9 @@ public enum IPTVReconnectPolicy {
                      renewLink: (access && attempts > 0) || (!access && failure != .rateLimited && attempts == 2))
     }
     public static func allowed(active: Bool, pausedByUser: Bool) -> Bool { active && !pausedByUser }
+    /// VLC network cache in milliseconds for live channels; every recent disruption adds headroom, up to 4 seconds.
+    public static func networkCaching(disruptions: Int) -> Int {
+        let steps = [1000, 1500, 2500, 4000]
+        return steps[min(max(disruptions, 0), steps.count - 1)]
+    }
 }
