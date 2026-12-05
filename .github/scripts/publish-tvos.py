@@ -43,7 +43,7 @@ gh(source_token, "run", "download", run_id, "--repo", SOURCE,
    "--name", f"Cinema-iQ-AppleTV-{run_id}", "--dir", str(root))
 metadata = json.loads((root / "build-info.json").read_text())
 version = metadata["version"]
-assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+assert re.fullmatch(r"[0-9]+\.[0-9]+(?:\.[0-9]+)?", version)
 assert metadata["sourceCommit"] == run["head_sha"]
 assert metadata["bundleIdentifier"] == "com.cinemaplus.rebuilt.tv"
 assert metadata["platform"] == "tvOS" and metadata["architecture"] == "arm64"
