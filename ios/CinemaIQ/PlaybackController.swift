@@ -275,7 +275,8 @@ struct MediaOption: Identifiable, Hashable {
             updateCue()
             ticks += 1
             if ticks % 20 == 0 { persist() }
-            if value.ended && !ended { ended = true; persist(completed: true) }
+            // The retired timeline can still report EOF while a paused seek awaits restart.
+            if value.ended && !ended && pendingMovieSeek == nil { ended = true; persist(completed: true) }
             if value.failed { error = PlaybackFailure.unknown.message; lastFailure = .unknown; playing = false; buffering = false }
         }
     }
