@@ -184,6 +184,22 @@ final class AdaptiveLayoutTests: XCTestCase {
             XCTAssertTrue(skip.waitForExistence(timeout: 15)); skip.tap()
             XCTAssertTrue(element("ios.player.testCreditsSaved").waitForExistence(timeout: 45),
                           "The library must record the credits while the video is still playing")
+            if number == 1 {
+                let rewind = app.buttons["رجوع 10 ثوانٍ"]
+                if !rewind.isHittable { element("ios.player.controls.toggle").tap() }
+                rewind.tap()
+                waitFor("Rewinding before credits reopens the same episode") {
+                    !self.element("ios.player.testCreditsSaved").exists
+                }
+                element("ios.player.close").tap()
+                XCTAssertTrue(card.waitForExistence(timeout: 15))
+                card.tap()
+                waitFor("The episode must reopen at the rewound position") {
+                    let time = self.seconds(self.element("ios.player.video"))
+                    return (85..<100).contains(time)
+                }
+                XCTAssertTrue(element("ios.player.testCreditsSaved").waitForExistence(timeout: 30))
+            }
             if number < 4 { XCTAssertTrue(element("ios.player.nextEpisode").exists) }
             element("ios.player.close").tap()
             waitFor("The finished episode must not return when the player closes") { !card.exists }
