@@ -271,7 +271,7 @@ struct PlaybackView: View {
             if fetchedSeries == nil { fetchedSeries = found.series }
         }
         .onChange(of: reachedEpisodeCredits) { _, reached in
-            if reached && !exiting { controller.creditAsWatched() }
+            if reached && !exiting { controller.creditAsWatched(creditsStart: currentTimings.creditsStart) }
         }
         .onAppear { previousIdleSetting = UIApplication.shared.isIdleTimerDisabled; UIApplication.shared.isIdleTimerDisabled = true }
         .onChange(of: phase) { _, value in

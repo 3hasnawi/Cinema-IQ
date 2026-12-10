@@ -111,6 +111,7 @@ struct MediaOption: Identifiable, Hashable {
     private var selectionTask: Task<Void, Never>?
     private var subtitleTask: Task<Void, Never>?
     private var ticks = 0
+    private var completionCreditsStart: Double?
     private var watchedThroughCredits = false
     private(set) var persistedCompletion = false
     private(set) var currentMediaID: String?
@@ -130,7 +131,7 @@ struct MediaOption: Identifiable, Hashable {
 
     func open(_ media: Media, url: URL, resume: Double, initiallyPlaying: Bool = true, save: @escaping (Double, Double, Bool) -> Void) {
         close(); self.save = save; error = nil; lastFailure = nil; ended = false; position = max(0, resume); duration = 0; ticks = 0
-        watchedThroughCredits = false; persistedCompletion = false; currentMediaID = media.id
+        completionCreditsStart = nil; watchedThroughCredits = false; persistedCompletion = false; currentMediaID = media.id
         currentURL = url; fallbackAttempted = false; wantsPlay = initiallyPlaying
         let lease = UUID(); audioLease = lease; buffering = true
         openingTask = Task { [weak self] in
@@ -274,7 +275,8 @@ struct MediaOption: Identifiable, Hashable {
             updateCue()
             ticks += 1
             if ticks % 20 == 0 { persist() }
-            if value.ended && !ended { ended = true; persist(completed: true) }
+            // The retired timeline can still report EOF while a paused seek awaits restart.
+            if value.ended && !ended && pendingMovieSeek == nil { ended = true; persist(completed: true) }
             if value.failed { error = PlaybackFailure.unknown.message; lastFailure = .unknown; playing = false; buffering = false }
         }
     }
@@ -367,8 +369,9 @@ struct MediaOption: Identifiable, Hashable {
     }
 
     /// Reaching credits updates the library while the credits keep playing.
-    func creditAsWatched() {
+    func creditAsWatched(creditsStart: Double? = nil) {
         guard hasItem else { return }
+        if let creditsStart { completionCreditsStart = creditsStart }
         watchedThroughCredits = true
         persist()
     }
@@ -390,8 +393,22 @@ struct MediaOption: Identifiable, Hashable {
     func seek(to seconds: Double) {
         guard seconds.isFinite else { return }
         let target = max(0, duration > 0 ? min(seconds, duration) : seconds)
+        let wasEnded = ended
+        if target < duration { ended = false }
         position = target
+        // Only an intentional seek back into the programme starts a new viewing pass.
+        // Periodic decoder ticks and seeks within the credits retain the completed entry.
+        if (persistedCompletion || watchedThroughCredits), target < (completionCreditsStart ?? duration) {
+            watchedThroughCredits = false
+            persistedCompletion = false
+            persist()
+        }
         if usesCompatibility {
+            if wasEnded && target < duration {
+                pendingMovieSeek = target
+                restartOnResume = true
+                return
+            }
             if enginePreference != .shared && !wantsPlay {
                 // VLC can retain the old clock while paused. Keep the selected movie time until resume,
                 // then reopen at that time rather than allowing paused callbacks to erase the seek.
