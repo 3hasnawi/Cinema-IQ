@@ -53,7 +53,7 @@ private val LocalHudInteractive = staticCompositionLocalOf { true }
 @Composable internal fun IptvTvPlayerHud(
     channel: IptvChannel, number: Int, status: String, programmes: IptvNowNext,
     videoHeight: Int, audioLanguage: String?, isFavorite: Boolean, logos: ImageLoader,
-    entryFocus: FocusRequester, focusChanged: (Boolean) -> Unit, channels: () -> Unit,
+    channelsModifier: Modifier, focusChanged: (Boolean) -> Unit, channels: () -> Unit,
     favorite: () -> Unit,
     channelStep: (Int) -> Unit, tracks: (Int, FocusRequester, Rect) -> Unit, interactive: Boolean = true
 ) {
@@ -108,7 +108,7 @@ private val LocalHudInteractive = staticCompositionLocalOf { true }
             Row(Modifier.fillMaxWidth().onFocusChanged { focusChanged(it.hasFocus) }
                 .horizontalScroll(rememberScrollState()).padding(vertical = 3.dp),
                 horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
-                HudButton("القنوات", "channels", Modifier.focusRequester(entryFocus), click = channels) { HudGlyph("tv", Color.White) }
+                HudButton("القنوات", "channels", channelsModifier, click = channels) { HudGlyph("tv", Color.White) }
                 HudButton("المفضلة", "favorite", Modifier.semantics { stateDescription = if (isFavorite) "مضافة إلى المفضلة" else "غير مضافة" }, click = favorite) {
                     Icon(if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, null,
                         Modifier.size(23.dp), tint = Color.White)

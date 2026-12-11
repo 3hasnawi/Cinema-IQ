@@ -126,9 +126,35 @@ class PlayerSmokeInstrumentation : Instrumentation() {
                     .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) as IptvTvActivity
                 try {
                     waitUntil("Television opens the local live channel", 30_000) { visibleText().contains("الوثائقية") }
-                    Thread.sleep(1500)
-                    sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
-                    waitUntil("OK opens the live channel guide", 10_000) { focusedText().contains("الوثائقية") }
+                    fun hasTag(tag: String) = onUi {
+                        nodes().any { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+                    }
+                    fun openWithHeldOk(from: String) {
+                        val down = SystemClock.uptimeMillis()
+                        fun select(action: Int, repeat: Int = 0) =
+                            sendKeySync(KeyEvent(down, SystemClock.uptimeMillis(), action, KeyEvent.KEYCODE_DPAD_CENTER, repeat))
+                        select(KeyEvent.ACTION_DOWN)
+                        try {
+                            waitUntil("Guide opens from $from before OK is released", 3_000) {
+                                hasTag("iptv.tv.overlay") && !hasTag("iptv.tv.hud")
+                            }
+                            waitUntil("Guide focuses the playing station", 10_000) { focusedText().contains("الوثائقية") }
+                            select(KeyEvent.ACTION_DOWN, 1)
+                        } finally { select(KeyEvent.ACTION_UP) }
+                        waitForIdleSync()
+                        check(hasTag("iptv.tv.overlay") && !hasTag("iptv.tv.hud") && focusedText().contains("الوثائقية")) {
+                            "Held OK selected the focused row or revealed the HUD from $from"
+                        }
+                    }
+                    waitUntil("HUD auto-hides on the live surface", 10_000) { !hasTag("iptv.tv.hud") }
+                    openWithHeldOk("the video surface")
+                    sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                    waitUntil("Back restores channel information", 5_000) { hasTag("iptv.tv.hud") }
+                    sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+                    waitUntil("Channels button has remote focus", 3_000) { focusedText().trim() == "القنوات" ||
+                        onUi { nodes().any { it.config.getOrNull(SemanticsProperties.TestTag) == "iptv.tv.hud.channels" &&
+                            it.config.getOrNull(SemanticsProperties.Focused) == true } } }
+                    openWithHeldOk("the visible Channels button")
                     sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
                     waitUntil("Guide focus moves independently of tuned channel", 10_000) { focusedText().contains("الطبيعة") }
                     screenshot("tv-channels-focused")
