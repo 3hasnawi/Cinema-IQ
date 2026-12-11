@@ -402,7 +402,24 @@ try:
     snapshot('21-glass-playing-hud',values)
     advancing_frames('22-initial-native-video')
 
+    # Exercise 30 distinct adjacent stations before allowing the final tune to settle.
+    for _ in range(30):
+        adb('shell', 'input', 'dpad', 'keyevent', '20')
+    wait_live('Station 31')
+    advancing_frames('22a-final-station-after-rapid-surf')
+    for _ in range(30):
+        adb('shell', 'input', 'dpad', 'keyevent', '19')
+    wait_live(names[0])
+
     open_channels(names[0], 'first')
+    reads_before_focus = requests['/live2.m3u8']
+    key(20)
+    values = wait_for(lambda v: focused_on(names[1],v), 'Down must focus the adjacent channel')
+    expect('Browsing leaves the current channel marked and does not tune the focused channel',
+           requests['/live2.m3u8'] == reads_before_focus and
+           any(channel_row_visible(names[0], [n]) and visible('على الهواء', list(n.iter()))
+               for n in values if n.get('clickable') == 'true'))
+    key(19)
     search(str(middle)); key(66)
     wait_for(lambda v: focused_on('Station '+str(middle),v) and not ime(), 'Middle station must have result focus')
     key(23)

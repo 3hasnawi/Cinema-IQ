@@ -11,6 +11,8 @@ The TV interface opens with the Light Signature and its original sound. The appr
 - Returning from a title/player: the containing home/shelf/grid restores its title ID and saved scroll. The shared FilmCard no longer schedules its own delayed focus, which competed with section entry and explicit row navigation.
 - Returning from the rail: restores saved focused descendants. Only if that path disappeared does the root call the prepared first-entry fallback.
 
+The featured carousel coalesces rapid arrow presses. Its dot and OK follow the selected title immediately; the previous title and artwork stay paired briefly while the next image decodes. The live guide outlines the focused row and puts the on-air indicator beside the tuned channel name.
+
 ## Reviewed routes
 
 | Route | Intended focus |

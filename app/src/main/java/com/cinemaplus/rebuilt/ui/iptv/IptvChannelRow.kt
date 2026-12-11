@@ -1,6 +1,7 @@
 package com.cinemaplus.rebuilt.ui.iptv
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -67,10 +68,11 @@ import com.cinemaplus.rebuilt.ui.*
     logos: ImageLoader, modifier: Modifier, click: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val displayName = remember(channel.name, channel.group) { IptvChannelDisplayName.of(channel) }
-    val shape = androidx.compose.ui.graphics.RectangleShape
+    val shape = RoundedCornerShape(7.dp)
     androidx.tv.material3.Button(onClick = click,
         modifier = modifier.fillMaxWidth().heightIn(min = 56.dp).onFocusChanged { focused = it.isFocused }
         .clip(shape).background(if (focused) IptvTvGlass.GuideRowFocusedBrush else IptvTvGlass.GuideRowQuietBrush)
+        .then(if (focused) Modifier.border(1.5.dp, IptvTvGlass.Focus, shape) else Modifier)
         .semantics { contentDescription = displayName; if (playing) stateDescription = "قيد التشغيل" },
         shape = androidx.tv.material3.ButtonDefaults.shape(shape),
         scale = androidx.tv.material3.ButtonDefaults.scale(scale = 1f, focusedScale = 1f, pressedScale = 1f),
@@ -79,7 +81,6 @@ import com.cinemaplus.rebuilt.ui.*
         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) {
     Row(Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Box(Modifier.width(3.dp).height(32.dp).background(if (focused) IptvTvGlass.Focus else Color.Transparent))
         Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
             if (channel.logo != null) AsyncImage(model = channel.logo, contentDescription = null, imageLoader = logos,
                 contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
@@ -87,16 +88,19 @@ import com.cinemaplus.rebuilt.ui.*
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Label(displayName, 14, bold = true, lines = 1)
-            Label(channel.group, 11, Brand.TextSecondary, lines = 1)
-        }
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Label(number.toString(), 11, if (playing) IptvTvGlass.GuidePlaying else Brand.TextSecondary, lines = 1)
-            if (playing) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                listOf(5, 12, 8, 14).forEach { height ->
-                    Box(Modifier.size(2.dp, height.dp).background(IptvTvGlass.GuidePlaying))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (playing) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Box(Modifier.size(2.dp, 6.dp).background(IptvTvGlass.GuidePlaying))
+                        Box(Modifier.size(2.dp, 11.dp).background(IptvTvGlass.GuidePlaying))
+                        Box(Modifier.size(2.dp, 8.dp).background(IptvTvGlass.GuidePlaying))
+                    }
+                    Label("على الهواء", 11, IptvTvGlass.GuidePlaying, bold = true, lines = 1)
                 }
+                Label(channel.group, 11, Brand.TextSecondary, lines = 1)
             }
         }
+        Label(number.toString(), 11, Brand.TextSecondary, lines = 1)
     }
     }
 }
