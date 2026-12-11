@@ -31,6 +31,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import coil.compose.AsyncImage
 import coil.imageLoader
+import androidx.core.graphics.drawable.toBitmap
+import coil.request.SuccessResult
 import coil.request.ImageRequest
 import com.cinemaplus.rebuilt.CinemaViewModel
 import com.cinemaplus.rebuilt.data.Film
@@ -42,6 +44,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import android.view.KeyEvent as AndroidKeyEvent
 import kotlinx.coroutines.Job
 import androidx.compose.ui.unit.Dp
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -244,10 +247,17 @@ fun HomeScreen(vm: CinemaViewModel) {
 private fun HomeFeaturedSurface(vm: CinemaViewModel, featured: List<Film>, index: MutableIntState,
     height: Dp, focus: FocusRequester, selectPress: TvHomeSelectPress, rtl: Boolean,
     firstRowTitle: String?, onFocused: (Boolean) -> Unit, onOpen: (Film) -> Unit) {
-    val hero = featured.getOrNull(index.intValue.coerceIn(0, (featured.size - 1).coerceAtLeast(0)))?.let(vm::withArtwork) ?: return
+    val requestedIndex = index.intValue.coerceIn(featured.indices)
+    val requested = vm.withArtwork(featured[requestedIndex])
+    val frame = rememberFeaturedArtwork(requested)
+    val shownIndex = featured.indexOfFirst { it.id == frame.filmId }
+    val shown = if (shownIndex >= 0) shownIndex else requestedIndex
+    val hero = if (shown == requestedIndex) requested else vm.withArtwork(featured[shown])
+    // OK always acts on the last remote selection, even if its image is still decoding.
+    fun openSelection() = onOpen(vm.withArtwork(featured[index.intValue.coerceIn(featured.indices)]))
     Box(Modifier.fillMaxWidth().height(height)) {
-        HomeHeroArtwork(hero, Modifier.fillMaxWidth().height(height))
-        HomeHero(hero, featured.size, index.intValue, height, firstRowTitle,
+        HomeHeroArtwork(frame.takeIf { it.filmId == hero.id }, Modifier.fillMaxWidth().height(height))
+        HomeHero(hero, featured.size, requestedIndex, height, firstRowTitle,
             Modifier.focusRequester(focus).onFocusChanged { onFocused(it.isFocused) }
                 .onPreviewKeyEvent { event ->
                     val native = event.nativeKeyEvent
@@ -258,12 +268,12 @@ private fun HomeFeaturedSurface(vm: CinemaViewModel, featured: List<Film>, index
                             true
                         }
                         AndroidKeyEvent.KEYCODE_DPAD_CENTER, AndroidKeyEvent.KEYCODE_ENTER, AndroidKeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                            if (selectPress.update(native.action == AndroidKeyEvent.ACTION_DOWN, native.repeatCount)) onOpen(hero)
+                            if (selectPress.update(native.action == AndroidKeyEvent.ACTION_DOWN, native.repeatCount)) openSelection()
                             true
                         }
                         else -> false
                     }
-                }, onOpen = { onOpen(hero) })
+                }, onOpen = ::openSelection)
         Wordmark(Modifier.align(Alignment.TopStart).padding(top = 48.mx, start = TvMetrics.HomeStart))
     }
 }
@@ -281,14 +291,61 @@ private fun Wordmark(modifier: Modifier) {
     }
 }
 
+private data class FeaturedArtwork(val filmId: String, val url: String, val image: ImageBitmap? = null)
+
+@Composable
+private fun rememberFeaturedArtwork(film: Film): FeaturedArtwork {
+    val context = LocalContext.current
+    val url = film.heroArt()
+    var shown by remember { mutableStateOf(FeaturedArtwork(film.id, url)) }
+    LaunchedEffect(context, film.id, url) {
+        if (shown.filmId == film.id && shown.url == url && shown.image != null) return@LaunchedEffect
+        val target = FeaturedArtwork(film.id, url)
+        if (url.isEmpty()) {
+            shown = target
+            return@LaunchedEffect
+        }
+        // Coalesce repeats, but never postpone the initial cold load.
+        if (shown.filmId != film.id) delay(90)
+        // A slow provider should not strand the remote on an old title.
+        val fallback = launch { delay(450); shown = target }
+        try {
+            val result = context.imageLoader.execute(heroRequest(context, url)) as? SuccessResult
+            ensureActive()
+            shown = target.copy(image = result?.drawable?.toBitmap()?.asImageBitmap())
+        } finally {
+            fallback.cancel()
+        }
+    }
+    return shown
+}
+
 /** The featured artwork with the brief's scrims: dark on the text side, fading into the page at the bottom. */
 @Composable
-private fun HomeHeroArtwork(film: Film?, modifier: Modifier) {
+private fun HomeHeroArtwork(frame: FeaturedArtwork?, modifier: Modifier) {
     val context = LocalContext.current
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     Box(modifier) {
-        Crossfade(targetState = film?.heroArt().orEmpty(), modifier = Modifier.fillMaxSize(), animationSpec = tween(600), label = "Hero artwork") { url ->
-            if (url.isNotBlank()) HeroArt(remember(context, url) { heroRequest(context, url) }) else Box(Modifier.fillMaxSize().background(Brand.Raised))
+        Crossfade(targetState = frame?.takeIf { it.image != null }, modifier = Modifier.fillMaxSize(),
+            animationSpec = tween(280), label = "Featured artwork") { ready ->
+            val image = ready?.image
+            if (ready == null || image == null) {
+                Box(Modifier.fillMaxSize().background(Brand.Raised))
+            } else {
+                val framed = image.width <= image.height * 1.05f
+                Box(Modifier.fillMaxSize().testTag("tv.hero.artwork"), contentAlignment = Alignment.Center) {
+                    Image(image, null, Modifier.fillMaxSize().graphicsLayer { alpha = if (framed) .30f else 1f },
+                        contentScale = ContentScale.Crop)
+                    if (framed) {
+                        val portrait = Modifier.fillMaxHeight().aspectRatio(image.width.toFloat() / image.height)
+                        Image(image, null, portrait, contentScale = ContentScale.Fit)
+                        val sharp = remember(context, ready.url) {
+                            heroRequest(context, ready.url).newBuilder().size(1080, 1620).build()
+                        }
+                        AsyncImage(sharp, null, portrait, contentScale = ContentScale.Fit)
+                    }
+                }
+            }
         }
         Box(Modifier.fillMaxSize().drawWithCache {
             val bg = Brand.Background

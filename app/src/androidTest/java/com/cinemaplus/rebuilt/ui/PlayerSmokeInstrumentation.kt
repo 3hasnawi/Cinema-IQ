@@ -141,6 +141,23 @@ class PlayerSmokeInstrumentation : Instrumentation() {
                     waitForIdleSync()
                 }
             }
+            val movieVm = CinemaViewModel(activity!!.application)
+            val movie = Film("demo-reopen-movie", "فيلم اختبار الرجوع")
+            repeat(3) { pass ->
+                runOnMainSync {
+                    movieVm.selected = movie
+                    movieVm.playing = movie
+                    movieVm.streams = listOf(Stream(android.net.Uri.fromFile(video).toString(), "480p"))
+                    if (pass == 0) activity!!.setContent { CinemaApp(movieVm, television = true) }
+                }
+                waitUntil("Movie starts on visit ${pass + 1}") { mediaIsPlaying() }
+                waitUntil("Transport hides before Back") { !visibleText().contains("إيقاف مؤقت") }
+                sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                waitUntil("Back closes movie and restores details focus on visit ${pass + 1}") {
+                    movieVm.playing == null && movieVm.selected?.id == movie.id &&
+                        !mediaIsPlaying() && focusedText().isNotBlank()
+                }
+            }
             runOnMainSync {
                 val vm = CinemaViewModel(activity!!.application)
                 playerVm = vm
@@ -405,8 +422,14 @@ class PlayerSmokeInstrumentation : Instrumentation() {
         key(KeyEvent.KEYCODE_DPAD_LEFT)
         waitFor("Left changes featured title") { titles.any { focusedText().contains(it) } && focusedText() != hero }
         screenshot("02-home-next-feature")
-        key(KeyEvent.KEYCODE_DPAD_CENTER)
-        waitFor("Featured OK opens details") { vm.selected != null }
+        val secondCard = focusedText()
+        val secondTitle = titles.single { secondCard.contains(it) }
+        // Return to the first item, then select the second again and press OK without waiting for its art.
+        key(KeyEvent.KEYCODE_DPAD_RIGHT)
+        repeat(3) { sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT) }
+        repeat(2) { sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT) }
+        sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+        waitFor("Rapid navigation and OK open the final selection") { vm.selected?.title == secondTitle }
         screenshot("03-details")
         key(KeyEvent.KEYCODE_BACK)
         waitFor("Back returns to the same featured card") { vm.selected == null && titles.any { focusedText().contains(it) } }
