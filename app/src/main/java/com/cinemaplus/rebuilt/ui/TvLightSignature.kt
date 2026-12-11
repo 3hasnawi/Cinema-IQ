@@ -46,11 +46,11 @@ internal fun TvLightSignature(onFinished: () -> Unit) {
     if (!animationsEnabled) return
     BackHandler { finish() }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { finish() }
-    Box(Modifier.fillMaxSize().background(Color(0xFF090E15)), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         if (zooming) {
             SignatureZoom { finish() }
         } else AndroidView(
-            modifier = Modifier.aspectRatio(16f / 9f),
+            modifier = Modifier.aspectRatio(16f / 9f).background(Color(0xFF090E15)),
             factory = { tvContext ->
                 VideoView(tvContext).apply {
                     isFocusable = false
@@ -85,12 +85,16 @@ private fun SignatureZoom(onFinished: () -> Unit) {
         val start = withFrameMillis { it }
         while (true) {
             val millis = withFrameMillis { it - start }
+            elapsed = millis.coerceAtMost(1130L).toFloat()
             if (millis >= 1130L) break
-            elapsed = millis.toFloat()
         }
+        // Present the live destination before removing the intro subtree or handling Watch Next.
+        withFrameMillis { }
         finish()
     }
-    Canvas(Modifier.aspectRatio(16f / 9f)) {
+    Canvas(Modifier.aspectRatio(16f / 9f).graphicsLayer {
+        alpha = ((1130f - elapsed) / 210f).coerceIn(0f, 1f)
+    }) {
         val progress = elapsed / 1220f
         val zoom = exp(4.89f * progress.pow(1.8f))
         val aim = (progress / .86f).coerceIn(0f, 1f).let { it * it * (3 - 2 * it) }
