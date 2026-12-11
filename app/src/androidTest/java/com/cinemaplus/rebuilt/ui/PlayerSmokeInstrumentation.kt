@@ -8,6 +8,8 @@ import com.cinemaplus.rebuilt.data.iptv.IptvSourceStore
 import com.cinemaplus.rebuilt.data.iptv.IptvSource
 import com.cinemaplus.rebuilt.data.iptv.IptvKind
 import android.graphics.Bitmap
+import android.view.TextureView
+import androidx.media3.common.Player
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.KeyEvent
@@ -121,7 +123,7 @@ class PlayerSmokeInstrumentation : Instrumentation() {
                     address = "http://10.0.2.2:8765/list.m3u", allowHttp = true)
                 store.write(listOf(source))
                 val live = startActivitySync(android.content.Intent(targetContext, IptvTvActivity::class.java)
-                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) as IptvTvActivity
                 try {
                     waitUntil("Television opens the local live channel", 30_000) { visibleText().contains("الوثائقية") }
                     Thread.sleep(1500)
@@ -135,6 +137,54 @@ class PlayerSmokeInstrumentation : Instrumentation() {
                     screenshot("tv-categories")
                     sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
                     waitUntil("Left restores prior channel row", 10_000) { focusedText().contains("الطبيعة") }
+                    val home = requireNotNull(activity)
+                    val liveView = live.window.decorView
+                    waitUntil("Live video is playing before switching activities") {
+                        onUi { findPlayerView(liveView)?.player?.isPlaying == true }
+                    }
+                    lateinit var channelId: String
+                    runOnMainSync {
+                        channelId = requireNotNull(findPlayerView(liveView)?.player?.currentMediaItem?.mediaId)
+                        // The launcher can reveal the catalogue while IPTV stays in the task stack.
+                        live.startActivity(android.content.Intent(live, MainActivity::class.java)
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+                    }
+                    waitUntil("Returning to the catalogue without Back stops the retained live decoder") {
+                        onUi { home.hasWindowFocus() && !live.isFinishing &&
+                            (findPlayerView(liveView)?.player?.playbackState ?: Player.STATE_IDLE) == Player.STATE_IDLE &&
+                            live.lifecycle.currentState == androidx.lifecycle.Lifecycle.State.CREATED }
+                    }
+                    val handoffVm = CinemaViewModel(home.application)
+                    val handoffFilm = Film("demo-live-handoff", "فيلم بعد البث المباشر")
+                    runOnMainSync {
+                        handoffVm.selected = handoffFilm
+                        handoffVm.playing = handoffFilm
+                        handoffVm.streams = listOf(Stream(android.net.Uri.fromFile(video).toString(), "480p"))
+                        home.setContent { CinemaApp(handoffVm, television = true) }
+                    }
+                    waitUntil("The movie texture shows actual fixture pixels while IPTV remains in the back stack") {
+                        onUi {
+                            val view = findPlayerView(home.window.decorView)
+                            val texture = view?.videoSurfaceView as? TextureView
+                            view?.player?.isPlaying == true && texture?.isAvailable == true &&
+                                texture.getBitmap(32, 18)?.let { frame ->
+                                    try {
+                                        val pixels = IntArray(frame.width * frame.height)
+                                        frame.getPixels(pixels, 0, frame.width, 0, 0, frame.width, frame.height)
+                                        pixels.distinct().size > 16
+                                    } finally { frame.recycle() }
+                                } == true
+                        }
+                    }
+                    waitUntil("Movie controls hide before returning to the channel") { !visibleText().contains("إيقاف مؤقت") }
+                    sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                    waitUntil("Back closes the fixture movie") { onUi { handoffVm.playing == null } }
+                    runOnMainSync { IptvTvActivity.open(home) }
+                    waitUntil("Returning to retained IPTV resumes the same station") {
+                        onUi { live.hasWindowFocus() && findPlayerView(liveView)?.player?.let {
+                            it.isPlaying && it.currentMediaItem?.mediaId == channelId
+                        } == true }
+                    }
                 } finally {
                     runOnMainSync { live.finish() }
                     store.write(emptyList())
@@ -334,15 +384,23 @@ class PlayerSmokeInstrumentation : Instrumentation() {
         check(focusedText().contains(label)) { "Remote could not reach $label; focused=${focusedText()}" }
     }
 
+    private fun onUi(predicate: () -> Boolean): Boolean {
+        var result = false
+        runOnMainSync { result = predicate() }
+        return result
+    }
+
+    private fun findPlayerView(view: View): PlayerView? {
+        if (view is PlayerView) return view
+        if (view is ViewGroup) for (i in 0 until view.childCount)
+            findPlayerView(view.getChildAt(i))?.let { return it }
+        return null
+    }
+
     /** Must be called on the main thread. */
-    private fun withPlayer(block: (androidx.media3.common.Player) -> Unit) {
-        var found = false
-        fun walk(view: View) {
-            if (view is PlayerView) view.player?.let { found = true; block(it) }
-            if (view is ViewGroup) for (i in 0 until view.childCount) walk(view.getChildAt(i))
-        }
-        targetActivity?.window?.decorView?.let(::walk)
-        check(found) { "No actual Media3 player attached" }
+    private fun withPlayer(block: (Player) -> Unit) {
+        val player = targetActivity?.window?.decorView?.let(::findPlayerView)?.player
+        block(checkNotNull(player) { "No actual Media3 player attached" })
     }
 
     private fun nodes(): List<SemanticsNode> {
