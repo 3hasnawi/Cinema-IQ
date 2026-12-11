@@ -44,7 +44,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import android.view.KeyEvent as AndroidKeyEvent
 import kotlinx.coroutines.Job
 import androidx.compose.ui.unit.Dp
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -305,17 +304,10 @@ private fun rememberFeaturedArtwork(film: Film): FeaturedArtwork {
             shown = target
             return@LaunchedEffect
         }
-        // Coalesce repeats, but never postpone the initial cold load.
-        if (shown.filmId != film.id) delay(90)
-        // A slow provider should not strand the remote on an old title.
-        val fallback = launch { delay(450); shown = target }
-        try {
+        loadTvFeaturedArtwork(navigating = shown.filmId != film.id, load = {
             val result = context.imageLoader.execute(heroRequest(context, url)) as? SuccessResult
-            ensureActive()
-            shown = target.copy(image = result?.drawable?.toBitmap()?.asImageBitmap())
-        } finally {
-            fallback.cancel()
-        }
+            result?.drawable?.toBitmap()?.asImageBitmap()
+        }) { image -> shown = target.copy(image = image) }
     }
     return shown
 }
