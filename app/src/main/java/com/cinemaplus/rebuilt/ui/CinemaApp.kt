@@ -102,17 +102,15 @@ val Cairo = FontFamily(Font(R.font.cairo_regular, FontWeight.Normal), Font(R.fon
     LaunchedEffect(cloudProfilesRevision, cloudUid) { activeId = store.activeId }
     // The shell owns startup so returning from playback does not replay the intro.
     var introDone by rememberSaveable { mutableStateOf(false) }
-    var revealFromGold by remember { mutableStateOf(false) }
-    if (!introDone) {
+    if (!television && !introDone) {
         // Start the profile's data loading while the animation plays.
         if (!picking) viewModel<CinemaViewModel>(key = "profile-${cloudUid ?: "local"}-$activeId")
-        if (television) TvLightSignature { completed ->
-            revealFromGold = completed
-            introDone = true
-        } else AppIntro { introDone = true }
+        AppIntro { introDone = true }
         return
     }
-    Box {
+    val showingTvIntro = television && !introDone
+    // Lay out the destination beneath the film so its first frame is ready at the cut.
+    Box(Modifier.onPreviewKeyEvent { showingTvIntro && it.key != Key.Back }) {
         if (picking) {
             ProfilePicker(store) { chosen -> store.activeId = chosen.id; activeId = chosen.id; picking = false }
         } else {
@@ -121,17 +119,18 @@ val Cairo = FontFamily(Font(R.font.cairo_regular, FontWeight.Normal), Font(R.fon
             com.cinemaplus.rebuilt.cloud.CloudLibraryEffect(cloudUid, vm)
             // Another profile may have signed the shared account in or out while this one was in the background.
             LaunchedEffect(vm, cloudProfilesRevision) { vm.refreshAccount(); vm.refreshProfile(); vm.syncWatchNext() }
-            CompositionLocalProvider(LocalProfileSwitch provides { picking = true }) { CinemaApp(vm, television) }
+            CompositionLocalProvider(LocalProfileSwitch provides { picking = true }) { CinemaApp(vm, television, handleLaunchRequest = !showingTvIntro) }
         }
-        if (revealFromGold) TvLightSignatureReveal { revealFromGold = false }
+        if (showingTvIntro) TvLightSignature { introDone = true }
     }
 }
 
 @Composable fun CinemaApp(vm: CinemaViewModel,
-    television: Boolean = com.cinemaplus.rebuilt.ui.mobile.currentTelevisionInterface()) {
+    television: Boolean = com.cinemaplus.rebuilt.ui.mobile.currentTelevisionInterface(),
+    handleLaunchRequest: Boolean = true) {
     // A Watch Next card from the TV home screen opens straight into playback of that title.
     val launchContext = LocalContext.current
-    val requested = LaunchRequest.pending
+    val requested = if (handleLaunchRequest) LaunchRequest.pending else null
     LaunchedEffect(requested, vm) {
         if (requested != null) {
             val recent = vm.library.recent()
