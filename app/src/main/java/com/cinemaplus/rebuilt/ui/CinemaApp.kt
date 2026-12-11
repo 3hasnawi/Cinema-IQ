@@ -100,12 +100,13 @@ val Cairo = FontFamily(Font(R.font.cairo_regular, FontWeight.Normal), Font(R.fon
     var picking by rememberSaveable(cloudUid) { mutableStateOf(store.profiles().size > 1) }
     val cloudProfilesRevision = com.cinemaplus.rebuilt.cloud.CloudProfileSync.revision
     LaunchedEffect(cloudProfilesRevision, cloudUid) { activeId = store.activeId }
-    // The opening animation plays once per launch and always runs to its end; the app opens right after it.
+    // The shell owns startup so returning from playback does not replay the intro.
     var introDone by rememberSaveable { mutableStateOf(false) }
     if (!introDone) {
         // Start the profile's data loading while the animation plays.
         if (!picking) viewModel<CinemaViewModel>(key = "profile-${cloudUid ?: "local"}-$activeId")
-        AppIntro { introDone = true }
+        if (television) TvLightSignature { introDone = true }
+        else AppIntro { introDone = true }
     } else if (picking) {
         ProfilePicker(store) { chosen -> store.activeId = chosen.id; activeId = chosen.id; picking = false }
     } else {

@@ -1,5 +1,9 @@
 # Android TV focus and scroll audit
 
+## TV launch
+
+The TV interface opens with the 1.8-second Light Signature and its original sound. The small bottom credit reads “برمجة EMAD HASNAWI”. The intro has no focus target. Back skips to the normal startup destination, and returning from a player or the background continues there. Disabling system animations skips the ident.
+
 ## Entry and return are different operations
 
 - Fresh app/section entry: `RegisterPageEntry` publishes a stable first target and a suspend preparation step. The root waits for registration, resets the relevant lists, materializes the first card, then requests it. A real but unattached target never falls through to spatial search in the middle of the screen. Empty/error pages may focus their existing header/retry controls.
