@@ -2,7 +2,7 @@
 
 ## TV launch
 
-The TV interface opens with the 1.8-second Light Signature and its original sound. The small bottom credit reads “برمجة EMAD HASNAWI”. The intro has no focus target. Back skips to the normal startup destination, and returning from a player or the background continues there. Disabling system animations skips the ident.
+The TV interface opens with the Light Signature and its original sound. The approved mark zooms into its gold arc over the end of the three-second clip. A 190 ms fade reveals the live destination. The small bottom credit reads “برمجة EMAD HASNAWI”. The intro has no focus target. Back skips to the normal startup destination, and returning from a player or the background continues there. Disabling system animations skips the ident.
 
 ## Entry and return are different operations
 
