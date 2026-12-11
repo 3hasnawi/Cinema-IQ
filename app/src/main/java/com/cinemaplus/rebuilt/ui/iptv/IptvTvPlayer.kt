@@ -179,6 +179,22 @@ import kotlinx.coroutines.*
         controls = true; interaction++
         pendingRestore = target
     }
+    fun openGuide() {
+        pendingRestore = null
+        controls = false
+        guide = true
+    }
+    // Keep the opening key tied to the player even after focus moves into the guide.
+    var openingPress by remember { mutableStateOf<Pair<Int, Long>?>(null) }
+    val guideOpener = if (!television || guide || panel != null || !fullscreen) Modifier else Modifier.onPreviewKeyEvent { event ->
+        val key = event.nativeKeyEvent
+        if (!isGuideSelect(key.keyCode) || key.action != KeyEvent.ACTION_DOWN || key.repeatCount != 0) {
+            return@onPreviewKeyEvent false
+        }
+        openingPress = key.keyCode to key.downTime
+        openGuide()
+        true
+    }
     fun closeGuide() {
         guide = false
         val activeGroup = (televisionSection as? IptvChannelSection.Group)?.name
@@ -487,8 +503,14 @@ import kotlinx.coroutines.*
     }
     BoxWithConstraints(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black).onPreviewKeyEvent { event ->
         val key = event.nativeKeyEvent
-        if (key.action == KeyEvent.ACTION_DOWN && (!television || key.keyCode != KeyEvent.KEYCODE_BACK)) {
-            interaction++; controls = true
+        val opening = openingPress
+        if (opening != null && opening.first == key.keyCode && opening.second == key.downTime) {
+            if (key.action == KeyEvent.ACTION_UP) openingPress = null
+            return@onPreviewKeyEvent true
+        }
+        if (key.action == KeyEvent.ACTION_DOWN && (!television || (!guide && key.keyCode != KeyEvent.KEYCODE_BACK))) {
+            interaction++
+            if (!television || !isGuideSelect(key.keyCode)) controls = true
         }
         if (key.keyCode in listOf(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_CHANNEL_DOWN)) {
             if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0) when (key.keyCode) {
@@ -517,7 +539,7 @@ import kotlinx.coroutines.*
             it.player = player
             if (television) it.subtitleView?.setBottomPaddingFraction(if (showControls) .24f else .08f)
         }, onRelease = { it.player = null }, modifier = videoModifier)
-        Box(Modifier.fillMaxSize().focusRequester(surface).focusProperties { canFocus = fullscreen && !guide && panel == null }.onPreviewKeyEvent { event ->
+        Box(Modifier.fillMaxSize().focusRequester(surface).focusProperties { canFocus = fullscreen && !guide && panel == null }.then(guideOpener).onPreviewKeyEvent { event ->
             val key = event.nativeKeyEvent
             if (television && key.keyCode in listOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT)) {
                 if (key.action == KeyEvent.ACTION_DOWN) when (key.keyCode) {
@@ -528,7 +550,7 @@ import kotlinx.coroutines.*
                 true
             } else false
         }.semantics { contentDescription = if (television) "قائمة القنوات" else "إظهار خيارات المشغل" }
-            .clickable(enabled = fullscreen && !guide && panel == null, role = androidx.compose.ui.semantics.Role.Button) { if (television) guide = true else { controls = !controls; interaction++ } }
+            .clickable(enabled = fullscreen && !guide && panel == null, role = androidx.compose.ui.semantics.Role.Button) { if (television) openGuide() else { controls = !controls; interaction++ } }
             .pointerInput(channel.id, queue, television) {
                 if (!television) { var delta = 0f; detectVerticalDragGestures(onDragStart = { delta = 0f }, onVerticalDrag = { _, value -> delta += value },
                     onDragEnd = { if (kotlin.math.abs(delta) > 100f) surf(if (delta < 0) 1 else -1) }) }
@@ -576,7 +598,7 @@ import kotlinx.coroutines.*
                         videoHeight = videoHeight, audioLanguage = audioLanguage,
                         isFavorite = channel.id in collection.favorites,
                         logos = checkNotNull(tvLogos),
-                        entryFocus = toolbar, focusChanged = { toolbarFocus = it }, channels = { guide = true },
+                        channelsModifier = Modifier.focusRequester(toolbar).then(guideOpener), focusChanged = { toolbarFocus = it }, channels = ::openGuide,
                         interactive = !guide,
                         favorite = { favorite(channel); interaction++ },
                         channelStep = { step -> surf(step); restorePlayerFocus() },
@@ -627,7 +649,7 @@ import kotlinx.coroutines.*
                 }
             }
             if (television && manageSources != null) IptvButton("المصادر", onClick = manageSources)
-            IptvButton("القنوات") { guide = true }
+            IptvButton("القنوات", guideOpener) { if (television) openGuide() else guide = true }
         }
         if (guide) {
             if (television) IptvTvChannelOverlay(channels, channel, televisionSection, { next, selectedSection ->
@@ -681,4 +703,9 @@ import kotlinx.coroutines.*
             else IptvDialog(title, ::closeTracks, first) { options { closeTracks() } }
         }
     }
+}
+
+private fun isGuideSelect(code: Int) = when (code) {
+    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_BUTTON_A -> true
+    else -> false
 }
