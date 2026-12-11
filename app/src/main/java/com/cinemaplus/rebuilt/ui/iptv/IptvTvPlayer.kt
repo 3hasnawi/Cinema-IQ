@@ -70,7 +70,11 @@ import kotlinx.coroutines.*
     val latestChannels by rememberUpdatedState(channels)
     val currentRefresh by rememberUpdatedState(refresh)
     val programmeLoader by rememberUpdatedState(loadProgrammes)
-    var foreground by remember { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
+    val enterPlayback = if (television) Lifecycle.Event.ON_RESUME else Lifecycle.Event.ON_START
+    val leavePlayback = if (television) Lifecycle.Event.ON_PAUSE else Lifecycle.Event.ON_STOP
+    var foreground by remember(lifecycle, television) {
+        mutableStateOf(lifecycle.currentState.isAtLeast(enterPlayback.targetState))
+    }
     var pausedByUser by remember { mutableStateOf(false) }
     var retryNeeded by remember { mutableStateOf(false) }
     var retryCount by remember { mutableIntStateOf(0) }
@@ -239,8 +243,8 @@ import kotlinx.coroutines.*
     DisposableEffect(player, lifecycle) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(value: Boolean) {
-                isPlaying = value; view.keepScreenOn = value
-                if (value && player.currentMediaItem?.mediaId == channel.id && eligible(channel)) {
+                isPlaying = value; view.keepScreenOn = value && foreground
+                if (value && foreground && player.currentMediaItem?.mediaId == channel.id && eligible(channel)) {
                     hasPlayed = true
                     retryNeeded = false; loading = false; terminalFailure = false; error = null; currentWatched(channel)
                 }
@@ -250,12 +254,12 @@ import kotlinx.coroutines.*
             override fun onPlaybackStateChanged(value: Int) {
                 loading = value == Player.STATE_BUFFERING || value == Player.STATE_IDLE
                 if (value == Player.STATE_BUFFERING && hasPlayed && !pausedByUser) liveLoadControl?.noteDisruption()
-                if (value == Player.STATE_ENDED && !terminalFailure && player.currentMediaItem?.mediaId == channel.id) {
+                if (foreground && value == Player.STATE_ENDED && !terminalFailure && player.currentMediaItem?.mediaId == channel.id) {
                     retryFailure = IptvFailure.Temporary; retryAfter = 0; retryNeeded = true; loading = true
                 }
             }
             override fun onPlayerError(exception: PlaybackException) {
-                if (terminalFailure || player.currentMediaItem?.mediaId != channel.id || !eligible(channel)) return
+                if (!foreground || terminalFailure || player.currentMediaItem?.mediaId != channel.id || !eligible(channel)) return
                 view.keepScreenOn = false
                 val response = generateSequence(exception as Throwable) { it.cause }.take(8)
                     .filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>().firstOrNull()
@@ -289,11 +293,19 @@ import kotlinx.coroutines.*
             }
         }
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_START) foreground = true
-            if (event == Lifecycle.Event.ON_STOP) {
-                foreground = false; refreshTask?.cancel(); requestGeneration++; refreshing = false
-                if (!television) linkRenewed = false
-                player.pause(); view.keepScreenOn = false
+            if (event == enterPlayback && !foreground) {
+                foreground = true
+                // A quick pause/resume can be coalesced into one Compose frame.
+                if (television) attempt++
+            }
+            if (event == leavePlayback) {
+                foreground = false
+                refreshTask?.cancel(); requestGeneration++; refreshing = false
+                player.pause()
+                // A retained IPTV activity must surrender its hardware codec before the movie starts.
+                // stop() keeps the selected channel; the foreground prepare effect opens it again.
+                if (television) player.stop() else linkRenewed = false
+                view.keepScreenOn = false
             }
         }
         player.addListener(listener); lifecycle.addObserver(observer)
@@ -337,7 +349,7 @@ import kotlinx.coroutines.*
         player.setMediaItem(MediaItem.Builder().setUri(channel.url).setMediaId(channel.id).build())
         player.prepare(); player.playWhenReady = true
     }
-    LaunchedEffect(retryNeeded, retryCount, retryFailure, retryAfter, retryNotBefore, channel.id, foreground, pausedByUser, terminalFailure) {
+    LaunchedEffect(retryNeeded, retryCount, retryFailure, retryAfter, retryNotBefore, channel.id, foreground, pausedByUser, terminalFailure, requestGeneration) {
         if (!retryNeeded || terminalFailure || !eligible(channel) || !IptvReconnectPolicy.allowed(foreground, pausedByUser)) return@LaunchedEffect
         val requested = channel; val pending = IptvPendingReconnect(requested, requestGeneration); val failure = retryFailure
         val plan = retryPlan()
@@ -504,7 +516,7 @@ import kotlinx.coroutines.*
         }, update = {
             it.player = player
             if (television) it.subtitleView?.setBottomPaddingFraction(if (showControls) .24f else .08f)
-        }, modifier = videoModifier)
+        }, onRelease = { it.player = null }, modifier = videoModifier)
         Box(Modifier.fillMaxSize().focusRequester(surface).focusProperties { canFocus = fullscreen && !guide && panel == null }.onPreviewKeyEvent { event ->
             val key = event.nativeKeyEvent
             if (television && key.keyCode in listOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT)) {
