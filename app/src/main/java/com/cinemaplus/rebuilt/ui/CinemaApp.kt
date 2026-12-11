@@ -100,21 +100,30 @@ val Cairo = FontFamily(Font(R.font.cairo_regular, FontWeight.Normal), Font(R.fon
     var picking by rememberSaveable(cloudUid) { mutableStateOf(store.profiles().size > 1) }
     val cloudProfilesRevision = com.cinemaplus.rebuilt.cloud.CloudProfileSync.revision
     LaunchedEffect(cloudProfilesRevision, cloudUid) { activeId = store.activeId }
-    // The opening animation plays once per launch and always runs to its end; the app opens right after it.
+    // The shell owns startup so returning from playback does not replay the intro.
     var introDone by rememberSaveable { mutableStateOf(false) }
+    var revealFromGold by remember { mutableStateOf(false) }
     if (!introDone) {
         // Start the profile's data loading while the animation plays.
         if (!picking) viewModel<CinemaViewModel>(key = "profile-${cloudUid ?: "local"}-$activeId")
-        AppIntro { introDone = true }
-    } else if (picking) {
-        ProfilePicker(store) { chosen -> store.activeId = chosen.id; activeId = chosen.id; picking = false }
-    } else {
-        // A separate view model per profile keeps lists, history and settings from leaking between viewers.
-        val vm: CinemaViewModel = viewModel(key = "profile-${cloudUid ?: "local"}-$activeId")
-        com.cinemaplus.rebuilt.cloud.CloudLibraryEffect(cloudUid, vm)
-        // Another profile may have signed the shared account in or out while this one was in the background.
-        LaunchedEffect(vm, cloudProfilesRevision) { vm.refreshAccount(); vm.refreshProfile(); vm.syncWatchNext() }
-        CompositionLocalProvider(LocalProfileSwitch provides { picking = true }) { CinemaApp(vm, television) }
+        if (television) TvLightSignature { completed ->
+            revealFromGold = completed
+            introDone = true
+        } else AppIntro { introDone = true }
+        return
+    }
+    Box {
+        if (picking) {
+            ProfilePicker(store) { chosen -> store.activeId = chosen.id; activeId = chosen.id; picking = false }
+        } else {
+            // A separate view model per profile keeps lists, history and settings from leaking between viewers.
+            val vm: CinemaViewModel = viewModel(key = "profile-${cloudUid ?: "local"}-$activeId")
+            com.cinemaplus.rebuilt.cloud.CloudLibraryEffect(cloudUid, vm)
+            // Another profile may have signed the shared account in or out while this one was in the background.
+            LaunchedEffect(vm, cloudProfilesRevision) { vm.refreshAccount(); vm.refreshProfile(); vm.syncWatchNext() }
+            CompositionLocalProvider(LocalProfileSwitch provides { picking = true }) { CinemaApp(vm, television) }
+        }
+        if (revealFromGold) TvLightSignatureReveal { revealFromGold = false }
     }
 }
 
