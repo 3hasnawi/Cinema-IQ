@@ -1,16 +1,29 @@
 #!/usr/bin/env bash
 set -euo pipefail
 out="${1:?output directory required}"
-if [[ -n "${REUSE_RELEASE_RUN_ID:-}" ]]; then
-  if [[ "${TELEVISION_GLASS:-false}" == true ]]; then
-    python3 .github/scripts/iptv-glass-validation.py --apk "$GITHUB_WORKSPACE/approved-release/Cinema-iQ-release.apk" --output "$out"
-  else
-    python3 .github/scripts/iptv-controls-validation.py --apk "$GITHUB_WORKSPACE/approved-release/Cinema-iQ-release.apk" --output "$out"
-  fi
-elif [[ -n "${REUSE_INPUT_RUN_ID:-}" ]]; then
-  python3 .github/scripts/iptv-input-validation.py --apk "$GITHUB_WORKSPACE/approved-input/app-debug.apk" --output "$out"
-elif [[ "${SOURCE_INPUT:-false}" == true ]]; then
-  python3 .github/scripts/iptv-input-validation.py --apk "$GITHUB_WORKSPACE/app/build/outputs/apk/debug/app-debug.apk" --output "$out"
-else
-  bash .github/scripts/tv-validation.sh "$out"
-fi
+mkdir -p "$out"
+pkg=com.cinemaplus.rebuilt
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb shell input keyevent KEYCODE_WAKEUP
+adb shell wm dismiss-keyguard
+adb shell settings put global animator_duration_scale 1
+adb shell run-as "$pkg" mkdir -p shared_prefs
+printf '%s' '<map><boolean name="demo" value="true"/></map>' | adb shell "run-as $pkg sh -c 'cat >shared_prefs/cinema_library.xml'"
+adb shell getprop ro.build.fingerprint > "$out/emulator.txt"
+for mode in startup reduced-motion; do
+  adb shell am force-stop "$pkg"
+  if [[ "$mode" == reduced-motion ]]; then adb shell settings put global animator_duration_scale 0; fi
+  adb shell screenrecord --size 960x540 --bit-rate 3500000 --time-limit 16 "/sdcard/$mode.mp4" &
+  recording=$!
+  sleep 1
+  adb shell am start -W -n "$pkg/.MainActivity" > "$out/$mode-launch.txt"
+  wait "$recording"
+  adb pull "/sdcard/$mode.mp4" "$out/$mode.mp4"
+  adb exec-out screencap -p > "$out/$mode.png"
+  adb shell uiautomator dump /sdcard/tree.xml && adb pull /sdcard/tree.xml "$out/$mode.xml"
+  adb shell pidof "$pkg"
+done
+adb shell input keyevent KEYCODE_DPAD_RIGHT
+sleep 1
+adb exec-out screencap -p > "$out/remote.png"
+adb logcat -b crash -d > "$out/crash.txt"
