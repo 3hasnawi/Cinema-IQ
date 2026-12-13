@@ -263,7 +263,11 @@ enum IMDbHeroPoster {
         let d: [Entry]
     }
 
-    static func lookup(_ media: Media) async -> (id: String, poster: String)? {
+    static func identifier(_ media: Media) async -> String? {
+        await match(media)?.id
+    }
+
+    private static func match(_ media: Media) async -> Results.Entry? {
         let title = (media.enTitle.isEmpty ? media.title : media.enTitle)
             .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard let year = Int(media.year.prefix(4)), year >= 1888,
@@ -279,7 +283,13 @@ enum IMDbHeroPoster {
             $0.id?.hasPrefix("tt") == true && $0.l?.lowercased() == title &&
             $0.y == year && types.contains($0.qid ?? "")
         }
-        guard matches.count == 1, let id = matches.first?.id, let address = matches.first?.i?.imageUrl,
+        guard matches.count == 1, let entry = matches.first,
+              entry.id?.range(of: "^tt[0-9]{7,10}$", options: .regularExpression) != nil else { return nil }
+        return entry
+    }
+
+    static func lookup(_ media: Media) async -> (id: String, poster: String)? {
+        guard let entry = await match(media), let id = entry.id, let address = entry.i?.imageUrl,
               let image = URL(string: address), image.scheme == "https",
               image.host == "m.media-amazon.com" else { return nil }
         return (id, address)

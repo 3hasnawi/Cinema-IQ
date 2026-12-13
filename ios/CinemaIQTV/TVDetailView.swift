@@ -418,8 +418,17 @@ struct EpisodeLockup: View {
                 .hoverEffect(.highlight)
                 .containerRelativeFrame(.horizontal, count: 4, spacing: 40, alignment: .leading)
             VStack(alignment: .leading, spacing: 3) {
-                Text("الحلقة \(episode.episode)").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
-                Text(name.isEmpty ? "الحلقة \(episode.episode)" : name).font(.caption).lineLimit(1)
+                HStack(spacing: 12) {
+                    Text("الحلقة \(episode.episode)")
+                    if let watch = library.progress[episode.id] {
+                        if watch.completed {
+                            Text("تمت المشاهدة")
+                        } else if watch.seconds > 0, watch.duration > watch.seconds, watch.duration.isFinite {
+                            Text("متبقي \(Int(ceil((watch.duration - watch.seconds) / 60))) د")
+                        }
+                    }
+                }.font(.caption2.weight(.bold)).foregroundStyle(.secondary).lineLimit(1)
+                if !name.isEmpty { Text(name).font(.caption).lineLimit(1) }
                 Text([DisplayFormat.duration(episode.duration), rating.map { "IMDb \($0)" } ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
                     .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 let date = AirDate.display(aired)

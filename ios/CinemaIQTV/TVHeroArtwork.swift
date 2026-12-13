@@ -91,8 +91,9 @@ struct TVRemoteImage<Content: View>: View {
                 content(Image(uiImage: loaded)).id(loadedURL).transition(.opacity)
             }
         }
-        .task(id: [url, fallback] + remaining) {
-            for address in [url, fallback] + remaining where !address.isEmpty {
+        .task(id: [String(pixels), url, fallback] + remaining) {
+            var attempted = Set<String>()
+            for address in [url, fallback] + remaining where !address.isEmpty && attempted.insert(address).inserted {
                 if let result = await TVImageStore.shared.fetch(address, pixels: pixels) {
                     guard !Task.isCancelled else { return }
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
