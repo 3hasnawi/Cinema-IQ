@@ -51,7 +51,7 @@ struct TVGrid: View {
     @State private var more = true
     @State private var loading = false
     @State private var message: String?
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 40, alignment: .top), count: 6)
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 32, alignment: .top), count: 6)
 
     var body: some View {
         ScrollView(.vertical) {
@@ -60,7 +60,7 @@ struct TVGrid: View {
                     Text(title).font(.largeTitle.bold())
                     Text(source.title).font(.callout).foregroundStyle(.secondary).padding(.top, -24)
                 }
-                LazyVGrid(columns: columns, spacing: 50) {
+                LazyVGrid(columns: columns, spacing: 44) {
                     ForEach(items) { media in
                         PosterLockup(media: media, perRow: nil)
                             .onAppear { if media.id == items.last?.id { Task { await load() } } }

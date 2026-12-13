@@ -40,11 +40,11 @@ struct TVHomeView: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let showcase = proxy.size.height
+            let showcase = proxy.size.height * 0.64
             ZStack {
                 ShowcaseBackground(url: heroArtwork, fallbackURL: hero.map { TVArtworkSelection.providerFallback(for: $0, excluding: heroArtwork) } ?? "", belowFold: belowFold)
                 ScrollView(.vertical) {
-                    VStack(alignment: .leading, spacing: 56) {
+                    VStack(alignment: .leading, spacing: 30) {
                         TVFeaturedHero(media: hero, info: currentHeroInfo, count: featured.count, index: heroIndex,
                                        focused: $featuredFocus, loading: loading, error: shelves.isEmpty ? error : nil,
                                        retry: { Task { await load() } }, open: { router.open($0) },
@@ -69,7 +69,10 @@ struct TVHomeView: View {
                             }
                             ForEach(shelves) { shelf in
                                 TVShelf(title: shelf.title) {
-                                    ForEach(shelf.items) { media in PosterLockup(media: media) }
+                                    let wide = shelf.id == shelves.first?.id
+                                    ForEach(shelf.items) { media in
+                                        PosterLockup(media: media, perRow: wide ? 4 : 6, landscape: wide)
+                                    }
                                 }
                             }
                         }
@@ -90,6 +93,12 @@ struct TVHomeView: View {
             }
         }
         .defaultFocus($featuredFocus, true)
+        .onChange(of: featuredFocus) { _, focused in
+            guard focused else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) {
+                scrollPosition.scrollTo(edge: .top)
+            }
+        }
         .task(id: featured.first?.id) {
             guard !initialFocusAssigned, let first = featured.first else { return }
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
@@ -174,7 +183,7 @@ struct TVHomeView: View {
             let highlights = FeaturedMovies.select(from: result)
             heroIndex = min(heroIndex, max(0, highlights.count - 1))
             featured = highlights
-            shelves = result
+            shelves = result.filter { !$0.items.isEmpty }
             loadedSource = requestedSource
         } catch is CancellationError {
         } catch {

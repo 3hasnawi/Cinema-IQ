@@ -4,9 +4,9 @@ import CinemaCore
 /// Apple TV surfaces: a quiet slate gradient under artwork; Cinema iQ's orange for progress.
 enum TVTheme {
     static let ink = LinearGradient(colors: [
-        Color(red: 0.24, green: 0.29, blue: 0.36),
-        Color(red: 0.14, green: 0.19, blue: 0.27),
-        Color(red: 0.07, green: 0.10, blue: 0.17)
+        Color(red: 0.12, green: 0.14, blue: 0.18),
+        Color(white: 0.055),
+        Color(white: 0.025)
     ], startPoint: .topTrailing, endPoint: .bottomLeading)
     static let panel = Color(white: 0.13)
     static let raised = Color(white: 0.2)
@@ -96,13 +96,13 @@ enum TVTrailers {
 /// Remote artwork filling its frame, with a quiet placeholder while it loads or when there is none.
 struct Artwork: View {
     let url: String
+    var fallback = ""
     var body: some View {
         Rectangle().fill(TVTheme.raised)
             .overlay {
-                if let address = URL(string: url), !url.isEmpty {
-                    AsyncImage(url: address) { phase in
-                        if let image = phase.image { image.resizable().scaledToFill() }
-                    }
+                Image(systemName: "film").foregroundStyle(.white.opacity(0.25))
+                TVRemoteImage(url: url, fallback: fallback) { image in
+                    image.resizable().scaledToFill()
                 }
             }
             .clipped()
@@ -191,10 +191,12 @@ struct ErrorState: View {
 struct PosterLockup: View {
     let media: Media
     var perRow: Int? = 6
+    var landscape = false
     var body: some View {
         NavigationLink(value: media) {
-            Artwork(url: media.poster.isEmpty ? media.backdrop : media.poster)
-                .aspectRatio(2 / 3, contentMode: .fit)
+            Artwork(url: landscape ? media.backdrop : media.poster,
+                    fallback: landscape ? media.poster : media.backdrop)
+                .aspectRatio(landscape ? 16.0 / 9 : 2.0 / 3, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .hoverEffect(.highlight)
                 .modifier(RowWidth(perRow: perRow))
@@ -214,7 +216,7 @@ struct ContinueLockup: View {
     @EnvironmentObject private var player: PlayerPresenter
     var body: some View {
         Button { player.play(media) } label: {
-            Artwork(url: media.backdrop.isEmpty ? media.poster : media.backdrop)
+            Artwork(url: media.backdrop, fallback: media.poster)
                 .aspectRatio(16 / 9, contentMode: .fit)
                 .overlay(alignment: .bottom) {
                     ProgressStrip(fraction: library.fraction(media))
@@ -249,7 +251,7 @@ struct RowWidth: ViewModifier {
     let perRow: Int?
     func body(content: Content) -> some View {
         if let perRow {
-            content.containerRelativeFrame(.horizontal, count: perRow, spacing: 40, alignment: .leading)
+            content.containerRelativeFrame(.horizontal, count: perRow, spacing: 32, alignment: .leading)
         } else {
             content
         }
@@ -262,12 +264,14 @@ struct TVShelf<Content: View>: View {
     @ViewBuilder let content: Content
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(title).font(.title3.weight(.semibold))
+            Text(title).font(.title3.bold()).lineLimit(1).accessibilityAddTraits(.isHeader)
             ScrollView(.horizontal) {
-                LazyHStack(alignment: .top, spacing: 40) { content }
+                LazyHStack(alignment: .top, spacing: 32) { content }
+                    .scrollTargetLayout()
                     .padding(.vertical, 12)
             }
             .scrollClipDisabled()
+            .scrollTargetBehavior(.viewAligned)
             .scrollIndicators(.hidden)
         }
         .focusSection()
@@ -292,6 +296,7 @@ struct ShowcaseBackground: View {
                 .init(color: .black.opacity(0.48), location: 0.45),
                 .init(color: .clear, location: 1)
             ], startPoint: UnitPoint(x: 1, y: 0.5), endPoint: UnitPoint(x: 0.12, y: 0.5))
+            .environment(\.layoutDirection, .leftToRight)
             LinearGradient(colors: [.black.opacity(0.94), .black.opacity(0.4), .clear], startPoint: .bottom, endPoint: .center)
             Rectangle()
                 .fill(.regularMaterial)

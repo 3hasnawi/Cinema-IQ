@@ -18,10 +18,10 @@ struct TVFeaturedHero: View {
         Group {
             if let media {
                 Button { open(media) } label: {
-                    VStack(alignment: .leading, spacing: 22) {
+                    VStack(alignment: .leading, spacing: 16) {
                         Spacer(minLength: 0)
                         Text(media.title)
-                            .font(.system(size: 72, weight: .bold))
+                            .font(.system(size: 76, weight: .bold))
                             .lineLimit(2).minimumScaleFactor(0.7)
                             .multilineTextAlignment(.leading)
                             .frame(maxWidth: 960, alignment: .leading)
@@ -31,6 +31,11 @@ struct TVFeaturedHero: View {
                                 .lineLimit(2).multilineTextAlignment(.leading)
                                 .frame(maxWidth: 900, alignment: .leading)
                         }
+                        Label("عرض التفاصيل", systemImage: "info.circle.fill")
+                            .font(.headline)
+                            .foregroundStyle(focused.wrappedValue ? Color.black : Color.white)
+                            .padding(.horizontal, 30).padding(.vertical, 15)
+                            .background(focused.wrappedValue ? Color.white : Color.white.opacity(0.16), in: Capsule())
                         if count > 1 {
                             HStack(spacing: 10) {
                                 ForEach(0..<count, id: \.self) { position in
@@ -39,11 +44,11 @@ struct TVFeaturedHero: View {
                                         .frame(width: position == index ? 28 : 8, height: 8)
                                 }
                             }
-                            .padding(.top, 18)
+                            .padding(.top, 10)
                             .accessibilityHidden(true)
                         }
                     }
-                    .padding(.bottom, 64)
+                    .padding(.bottom, 22)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
