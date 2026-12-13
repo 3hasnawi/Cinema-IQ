@@ -23,6 +23,23 @@ private actor FixtureCatalogCache: IPTVCatalogCaching {
 }
 
 final class IPTVStoreTests: XCTestCase {
+    @MainActor func testUnavailableStorageDoesNotFetchChannels() async throws {
+        let suite = "CinemaStorageFailure." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let transport = DelayedPlaylistTransport()
+        let store = IPTVStore(vault: IPTVKeychainVault(service: suite), selectionKey: "selected",
+                              client: IPTVClient(transport: transport), defaults: defaults,
+                              loadSources: { throw IPTVKeychainVault.VaultError.unavailable })
+        for _ in 0..<500 where store.storageLoading { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(store.storageLoading)
+        XCTAssertFalse(store.storageAvailable)
+        XCTAssertNotNil(store.message)
+        await store.reload()
+        let requests = await transport.requests
+        XCTAssertEqual(requests, 0)
+    }
+
     @MainActor func testFreshDiskCatalogueOpensWithoutFetchingAndRetainsLastChannel() async throws {
         try await checkDiskCatalogue(stale: false, fail: false)
     }
@@ -35,15 +52,15 @@ final class IPTVStoreTests: XCTestCase {
     @MainActor private func checkDiskCatalogue(stale: Bool, fail: Bool) async throws {
         let suite = "CinemaIPTVCacheTests." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite)), vault = IPTVKeychainVault(service: suite)
-        defer { try? vault.write([]); defaults.removePersistentDomain(forName: suite) }
+        defer { defaults.removePersistentDomain(forName: suite) }
         let source = try IPTVSource(id: "fixture", name: "Fixture", kind: .playlist,
             address: XCTUnwrap(URL(string: "https://provider.example/list.m3u")))
         let channel = IPTVChannel(id: "fixture:cached", sourceID: source.id, name: "Cached News", group: "Live",
             tvgID: "news", url: try XCTUnwrap(URL(string: "https://media.example/cached.m3u8")))
         let cache = FixtureCatalogCache(IPTVCatalogSnapshot(savedAt: Date().addingTimeInterval(stale ? -1200 : 0), catalog: IPTVCatalog(channels: [channel])))
         let transport = DelayedPlaylistTransport(fail: fail)
-        let store = IPTVStore(service: suite, selectionKey: "selected", client: IPTVClient(transport: transport), defaults: defaults,
-            catalogCache: cache, prepareStorage: { try $0.write([source]) })
+        let store = IPTVStore(vault: vault, selectionKey: "selected", client: IPTVClient(transport: transport), defaults: defaults,
+            catalogCache: cache, loadSources: { [source] in [source] })
         for _ in 0..<500 { if !store.storageLoading { break }; try await Task.sleep(for: .milliseconds(10)) }
         store.noteWatched(channel)
         let load = Task { await store.reload() }
@@ -68,12 +85,12 @@ final class IPTVStoreTests: XCTestCase {
         let suite = "CinemaIPTVStoreTests." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let vault = IPTVKeychainVault(service: suite)
-        defer { try? vault.write([]); defaults.removePersistentDomain(forName: suite) }
+        defer { defaults.removePersistentDomain(forName: suite) }
         let source = try IPTVSource(id: "fixture", name: "Fixture", kind: .playlist,
                                     address: XCTUnwrap(URL(string: "https://provider.example/list.m3u")))
         let transport = DelayedPlaylistTransport()
-        let store = IPTVStore(service: suite, selectionKey: "selected", client: IPTVClient(transport: transport),
-                              defaults: defaults, prepareStorage: { try $0.write([source]) })
+        let store = IPTVStore(vault: vault, selectionKey: "selected", client: IPTVClient(transport: transport),
+                              defaults: defaults, loadSources: { [source] in [source] })
         for _ in 0..<500 {
             if !store.storageLoading { break }
             try await Task.sleep(for: .milliseconds(10))
