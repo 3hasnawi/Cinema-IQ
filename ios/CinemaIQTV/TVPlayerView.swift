@@ -95,7 +95,7 @@ struct TVPlayerView: View {
             }
             if !controller.playing && !controller.buffering && !loading && !controller.ended &&
                 controller.position > 0 && failure == nil {
-                TVPauseInformation(media: current, series: selection.series ?? fetchedSeries, info: overlayInfo)
+                TVPauseInformation(media: current, series: selection.series ?? fetchedSeries, info: overlayInfo, remaining: controller.remaining, rate: controller.rate)
                     .transition(.opacity)
                     .allowsHitTesting(false)
             }
