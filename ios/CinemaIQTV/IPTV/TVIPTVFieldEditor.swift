@@ -32,6 +32,9 @@ struct TVIPTVFieldEditor: UIViewRepresentable {
 
     final class Input: UITextField {
         private var requested = false
+        // Keep directional focus on the visible row when the system keyboard closes.
+        override var canBecomeFocused: Bool { false }
+
         override func didMoveToWindow() {
             super.didMoveToWindow()
             guard window != nil, !requested else { return }
@@ -72,7 +75,12 @@ struct TVIPTVFieldEditor: UIViewRepresentable {
 
         func textFieldDidEndEditing(_ textField: UITextField) { complete(textField) }
 
-        private func complete(_ textField: UITextField) {
+        func textFieldDidEndEditing(_ textField: UITextField, reason: UITextField.DidEndEditingReason) {
+            if reason == .committed { draft = textField.text ?? draft; submitted = true }
+            complete(textField)
+        }
+
+        func complete(_ textField: UITextField) {
             guard !finished else { return }
             finished = true
             // The tvOS Menu action restores the launch value in UITextField before ending editing.

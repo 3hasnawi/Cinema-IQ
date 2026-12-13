@@ -17,6 +17,7 @@ struct TVIPTVSourceForm: View {
     @State private var submitting = false
     private enum Field: String { case name, address, username, password }
     @State private var editing: Field?
+    @State private var editorID = UUID()
     @State private var pendingFocus: String?
     @Namespace private var formScope
     @Environment(\.resetFocus) private var resetFocus
@@ -24,23 +25,31 @@ struct TVIPTVSourceForm: View {
     @State private var submission: Task<Void, Never>?
     @FocusState private var focus: String?
     var body: some View {
-        NavigationStack {
+        ZStack {
+            TVTheme.ink.ignoresSafeArea()
             ZStack {
                 ScrollViewReader { proxy in
-                    ScrollView { form }
-                        .focusScope(formScope)
-                        .task(id: pendingFocus) {
-                            guard let target = pendingFocus, editing == nil else { return }
-                            proxy.scrollTo(target, anchor: .center)
-                            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
-                            guard pendingFocus == target, editing == nil else { return }
-                            focus = target; resetFocus(in: formScope); pendingFocus = nil
+                    HStack(spacing: 100) {
+                        ScrollView {
+                            form.padding(.horizontal, 44).padding(.vertical, 40)
                         }
-                }.disabled(editing != nil)
-                if let field = editing { editor(field) }
+                        .scrollIndicators(.hidden)
+                        .scrollClipDisabled()
+                        guidance.frame(width: 480, alignment: .leading)
+                    }
+                    .padding(.horizontal, 76)
+                    .focusScope(formScope)
+                    .task(id: pendingFocus) {
+                        guard let target = pendingFocus, editing == nil else { return }
+                        proxy.scrollTo(target, anchor: .center)
+                        do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                        guard pendingFocus == target, editing == nil else { return }
+                        focus = target; resetFocus(in: formScope); pendingFocus = nil
+                    }
+                }
             }
-            .navigationTitle(existing == nil ? "إضافة مصدر IPTV" : "تعديل مصدر IPTV")
         }
+        .presentationBackground(Color.black)
         .defaultFocus($focus, preferred)
         .onAppear {
             if let existing {
@@ -50,63 +59,78 @@ struct TVIPTVSourceForm: View {
             }
         }
         .onDisappear { submission?.cancel() }
-        .onExitCommand(perform: editing == nil ? { submission?.cancel(); dismiss() } : nil)
+        .onExitCommand { submission?.cancel(); dismiss() }
     }
+    private var guidance: some View {
+        VStack(alignment: .leading, spacing: 26) {
+            Image(systemName: kind == .playlist ? "list.bullet.rectangle" : "person.crop.rectangle")
+                .font(.system(size: 68, weight: .medium))
+            Text(existing == nil ? "إضافة مصدر" : "تعديل المصدر").font(.title.bold())
+            Text(kind == .playlist
+                 ? "أدخل رابط قائمة M3U الذي حصلت عليه من مزوّد الخدمة."
+                 : "أدخل عنوان الخادم وبيانات اشتراك Xtream. اختر HLS لتوافق أفضل مع Apple TV.")
+                .font(.body).fixedSize(horizontal: false, vertical: true)
+            Divider()
+            Label("يمكنك الكتابة باستخدام iPhone عند ظهور إشعار لوحة المفاتيح.", systemImage: "iphone")
+            Label("تُحفظ بيانات الاشتراك على Apple TV في Keychain ولا تُزامَن مع حسابك.", systemImage: "lock")
+        }
+        .font(.callout)
+        .foregroundStyle(.white.opacity(0.86))
+        .multilineTextAlignment(.leading)
+    }
+
     private var form: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            Section("طريقة الإضافة") {
-                HStack(spacing: 28) {
-                    Button { kind = .playlist } label: { Label("M3U", systemImage: kind == .playlist ? "checkmark.circle.fill" : "link") }
-                        .focused($focus, equals: "m3u")
-                        .prefersDefaultFocus(preferred == "m3u", in: formScope).accessibilityIdentifier("tv.iptv.form.m3u")
-                    Button { kind = .xtream } label: { Label("Xtream", systemImage: kind == .xtream ? "checkmark.circle.fill" : "person.crop.rectangle") }
-                        .focused($focus, equals: "xtream")
-                        .prefersDefaultFocus(preferred == "xtream", in: formScope).accessibilityIdentifier("tv.iptv.form.xtream")
-                }.buttonStyle(.bordered)
+        VStack(alignment: .leading, spacing: 18) {
+            Text("طريقة الإضافة").font(.headline)
+            HStack(spacing: 28) {
+                Button { kind = .playlist; preferred = "m3u"; message = nil } label: { Label("M3U", systemImage: kind == .playlist ? "checkmark.circle.fill" : "link") }
+                    .focused($focus, equals: "m3u")
+                    .prefersDefaultFocus(preferred == "m3u", in: formScope).accessibilityIdentifier("tv.iptv.form.m3u")
+                Button { kind = .xtream; preferred = "xtream"; message = nil } label: { Label("Xtream", systemImage: kind == .xtream ? "checkmark.circle.fill" : "person.crop.rectangle") }
+                    .focused($focus, equals: "xtream")
+                    .prefersDefaultFocus(preferred == "xtream", in: formScope).accessibilityIdentifier("tv.iptv.form.xtream")
+            }.buttonStyle(.bordered)
+            Text("بيانات المصدر").font(.headline).padding(.top, 10)
+            input(.name)
+            input(.address)
+            if kind == .xtream {
+                input(.username)
+                input(.password)
+                Picker("صيغة البث", selection: $output) {
+                    Text("HLS (m3u8) — مفضّل").tag(IPTVSource.Output.hls)
+                    Text("MPEG-TS (ts)").tag(IPTVSource.Output.transportStream)
+                }.focused($focus, equals: "output")
+                .prefersDefaultFocus(preferred == "output", in: formScope)
+                .id("output")
             }
-            Section {
-                input(.name)
-                input(.address)
-                if kind == .xtream {
-                    input(.username)
-                    input(.password)
-                    Picker("صيغة البث", selection: $output) {
-                        Text("HLS (m3u8) — مفضّل").tag(IPTVSource.Output.hls)
-                        Text("MPEG-TS (ts)").tag(IPTVSource.Output.transportStream)
-                    }.focused($focus, equals: "output")
-                    .prefersDefaultFocus(preferred == "output", in: formScope)
-                    .id("output")
-                }
-            } header: { Text("بيانات المصدر") } footer: {
-                Text(kind == .playlist ? "أدخل رابط القائمة من مزوّدك. يمكنك استخدام لوحة مفاتيح Apple TV أو الكتابة من iPhone عند ظهور إشعار لوحة المفاتيح."
-                     : "أدخل عنوان الخادم فقط، ثم اسم المستخدم وكلمة المرور. يُفضّل HLS لتوافق أفضل مع Apple TV؛ بعض صيغ TS غير مدعومة.")
+            Divider().padding(.vertical, 4)
+            Toggle("السماح باتصال HTTP لهذا المصدر", isOn: $allowHTTP)
+                .focused($focus, equals: "allowHTTP")
+                .prefersDefaultFocus(preferred == "allowHTTP", in: formScope)
+                .id("allowHTTP").accessibilityIdentifier("tv.iptv.form.allowHTTP")
+            Text("استخدم HTTPS متى أمكن. اتصال HTTP غير مشفّر وقد يكشف بيانات الاشتراك.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let message {
+                Text(message).foregroundStyle(.red).accessibilityIdentifier("tv.iptv.form.error")
             }
-            Section {
-                Toggle("السماح باتصال HTTP لهذا المصدر", isOn: $allowHTTP)
-                    .focused($focus, equals: "allowHTTP")
-                    .prefersDefaultFocus(preferred == "allowHTTP", in: formScope)
-                    .id("allowHTTP").accessibilityIdentifier("tv.iptv.form.allowHTTP")
-            } footer: {
-                Text("فعّل الخيار إذا كان رابط القائمة أو بعض قنواتها يستخدم HTTP. الاتصال غير مشفّر وقد تمر بيانات الاشتراك دون تشفير؛ يُفضّل HTTPS.")
-            }
-            if let message { Section { Text(message).foregroundStyle(.red).accessibilityIdentifier("tv.iptv.form.error") } }
-            Section {
+            HStack(spacing: 32) {
                 Button(submitting ? "جارٍ الاتصال…" : "اتصال وحفظ", action: connect)
                     .disabled(submitting || address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                               (kind == .xtream && (username.isEmpty || password.isEmpty)))
                     .focused($focus, equals: "save").accessibilityIdentifier("tv.iptv.form.save")
                 Button("إلغاء") { submission?.cancel(); dismiss() }
                     .focused($focus, equals: "cancel").accessibilityIdentifier("tv.iptv.form.cancel")
-            } footer: { Text("تحفظ بيانات الاشتراك على Apple TV في Keychain، ولا تُرسل إلى حساب المزامنة.") }
+            }.padding(.top, 10)
         }
-        .padding(40).frame(maxWidth: 1380, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .buttonStyle(.bordered)
     }
     private func editor(_ field: Field) -> some View {
-        TVIPTVFieldEditor(title: title(field), value: value(field), contentType: contentType(field),
+        let session = editorID
+        return TVIPTVFieldEditor(title: title(field), value: value(field), contentType: contentType(field),
                           returnKey: field == .password || (field == .address && kind == .playlist) ? .done : .next,
                           secure: field == .password) { text, submitted in
-            guard editing == field else { return }
+            guard session == editorID, editing == field else { return }
             switch field {
             case .name: name = text
             case .address: address = text
@@ -118,7 +142,10 @@ struct TVIPTVSourceForm: View {
             editing = nil
             pendingFocus = target
         }
-        .id(field).frame(width: 1100, height: 82)
+        .id(session)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .opacity(0.02)
+        .allowsHitTesting(false)
     }
     private func contentType(_ field: Field) -> UITextContentType? {
         switch field {
@@ -146,9 +173,12 @@ struct TVIPTVSourceForm: View {
     private func input(_ field: Field) -> some View {
         let title = self.title(field), value = self.value(field)
         let display = field == .password && !value.isEmpty ? "••••" : value
-        return Button { pendingFocus = nil; editing = field } label: {
-            HStack { Text(title); Spacer(); Text(display).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
-                .frame(maxWidth: .infinity, minHeight: 62, alignment: .leading)
+        return Button { pendingFocus = nil; editorID = UUID(); editing = field } label: {
+            HStack { Text(title).layoutPriority(1); Spacer(); Text(display).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
+                .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+        }
+        .background {
+            if editing == field { editor(field) }
         }
         .id(field.rawValue).focused($focus, equals: field.rawValue)
         .prefersDefaultFocus(preferred == field.rawValue, in: formScope)

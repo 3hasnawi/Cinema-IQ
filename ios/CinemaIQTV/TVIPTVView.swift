@@ -50,8 +50,9 @@ struct TVIPTVView: View {
                 }.defaultFocus($focus, "return").onAppear { focus = "return" }
             } else if store.sources.isEmpty {
                 VStack(spacing: 28) {
-                    HStack { Image("TelevisionAntenna"); Text("التلفزيون").accessibilityIdentifier("tv.iptv.heading") }.font(.title)
-                    Text("أضف رابط M3U أو اشتراك Xtream لفتح القنوات.")
+                    Image(systemName: "tv").font(.system(size: 88, weight: .light))
+                    Text("التلفزيون").font(.title.bold()).accessibilityIdentifier("tv.iptv.heading")
+                    Text("أضف رابط M3U أو اشتراك Xtream لمشاهدة القنوات.").foregroundStyle(.secondary).padding(.bottom, 16)
                     HStack(spacing: 30) {
                         Button("إضافة مصدر") { modal = .add }.focused($focus, equals: "add").accessibilityIdentifier("tv.iptv.add")
                         Button("العودة إلى الرئيسية") { router.tab = .home }.focused($focus, equals: "return")
@@ -102,6 +103,7 @@ struct TVIPTVView: View {
                         .fullScreenCover(item: $editing) { editor in TVIPTVSourceForm(existing: editor.source).environmentObject(store) }
                 }
             }.environmentObject(store).environmentObject(access).environment(\.layoutDirection, .rightToLeft)
+                .background(TVTheme.ink.ignoresSafeArea())
         }
         .fullScreenCover(item: $playing, onDismiss: {
             if manageOnDismiss { manageOnDismiss = false; modal = .sources }
