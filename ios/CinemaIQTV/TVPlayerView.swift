@@ -8,6 +8,7 @@ import CinemaCore
 struct TVPlayerView: View {
     let selection: PlaybackSelection
     @StateObject private var controller = PlaybackController(enginePreference: .tvMovies)
+    @Environment(\.scenePhase) private var playbackPhase
     @EnvironmentObject private var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
     @State private var active: Media?
@@ -18,6 +19,7 @@ struct TVPlayerView: View {
     @State private var fetchedQueue: [Media] = []
     @State private var streams: [StreamChoice] = []
     @State private var quality: String?
+    @State private var qualityChange: Task<Void, Never>?
     @State private var qualityMode = VideoQuality.automatic
     @State private var automaticQuality = true
     @AppStorage(TVPlaybackPreference.qualityKey) private var preferredQuality = VideoQuality.automatic.rawValue
@@ -55,9 +57,33 @@ struct TVPlayerView: View {
         current.episode > 0 && controller.currentMediaID == current.id &&
             timings.inCredits(controller.position, duration: controller.duration)
     }
+    private struct IntroProbe: Equatable {
+        let mediaID: String
+        let url: URL
+        let end: Double
+    }
+    @State private var refinedIntro: (probe: IntroProbe, end: Double)?
+    private var introProbe: IntroProbe? {
+        guard !exiting, current.episode > 0, timedMediaID == current.id,
+              controller.currentMediaID == current.id, skips.hasIntro, let end = skips.introEnd,
+              let url = streams.first(where: { $0.id == quality })?.url else { return nil }
+        return IntroProbe(mediaID: current.id, url: url, end: end)
+    }
+    private func refineIntro(_ probe: IntroProbe?) async {
+        refinedIntro = nil
+        guard let probe, controller.position < probe.end - 2,
+              let end = await IntroFade.refinedEnd(url: probe.url, end: probe.end),
+              !Task.isCancelled, introProbe == probe, controller.position < probe.end - 2 else { return }
+        refinedIntro = (probe, end)
+    }
     private var introTarget: Double? {
         guard controller.currentMediaID == current.id, !controller.ended else { return nil }
-        return timings.introTarget(at: controller.position, duration: controller.duration)
+        var opening = timings
+        if let refinedIntro, introProbe == refinedIntro.probe, refinedIntro.end < controller.duration,
+           refinedIntro.end < (opening.creditsStart ?? controller.duration) {
+            opening.introEnd = refinedIntro.end
+        }
+        return opening.introTarget(at: controller.position, duration: controller.duration)
     }
     private var actionTitle: String? {
         if introTarget != nil { return "تخطي المقدمة" }
@@ -91,25 +117,34 @@ struct TVPlayerView: View {
                     previewURL: streams.first(where: { $0.id == quality })?.url,
                     actionTitle: actionTitle, contextualAction: performContextAction) { focus in compatibilityOptions(focus) }
             } else if controller.hasNativeItem {
-            SystemPlayer(player: controller.player, title: current.episode > 0 ? "الموسم \(current.season) · الحلقة \(current.episode)" : current.title,
-                         subtitle: current.episode > 0 ? current.title : "",
-                         menuKey: menuKey, menus: { menus }, actionKey: current.id + "|" + (actionTitle ?? ""), actions: { actions },
-                         episodesKey: queue.map(\.id).joined(separator: ",") + "|" + current.id, episodes: { episodesPanel },
-                         playPause: {
+                // Keep the current AVKit view mounted while the alternate rendition decodes.
+                // Stable player identities let the prepared view take over without a rebind.
+                ZStack {
+                    ForEach(controller.videoPlayers, id: \.self) { decoder in
+                        SystemPlayer(player: decoder, title: current.episode > 0 ? "الموسم \(current.season) · الحلقة \(current.episode)" : current.title,
+                                     subtitle: current.episode > 0 ? current.title : "",
+                                     menuKey: menuKey, menus: { menus }, actionKey: current.id + "|" + (actionTitle ?? ""), actions: { actions },
+                                     episodesKey: queue.map(\.id).joined(separator: ",") + "|" + current.id, episodes: { episodesPanel },
+                                     playPause: {
 #if DEBUG
-                            controller.recordRemotePlayPauseForTesting()
+                                        controller.recordRemotePlayPauseForTesting()
 #endif
-                            controller.togglePlay()
-                         }, trace: { event in
+                                        controller.togglePlay()
+                                     }, trace: { event in
 #if DEBUG
-                            controller.recordNativePresentationForTesting(event)
+                                        controller.recordNativePresentationForTesting(event)
 #endif
-                         })
-                // AVKit positions its transport popovers in playback coordinates. Mirroring that
-                // controller with the surrounding Arabic UI can put a menu beyond the screen edge.
-                // Arabic labels retain their natural text direction; only the system chrome is LTR.
-                .environment(\.layoutDirection, .leftToRight)
-                .ignoresSafeArea()
+                                     })
+                            // AVKit positions its transport popovers in playback coordinates. Mirroring that
+                            // controller with the surrounding Arabic UI can put a menu beyond the screen edge.
+                            // Arabic labels retain their natural text direction; only the system chrome is LTR.
+                            .environment(\.layoutDirection, .leftToRight)
+                            .ignoresSafeArea()
+                            .allowsHitTesting(decoder === controller.player)
+                            .accessibilityHidden(decoder !== controller.player)
+                            .opacity(decoder === controller.player ? 1 : 0)
+                    }
+                }
             } else {
                 // Do not mount an empty AVKit controller before resolving a compatibility stream: its
                 // disappearing focus context can steal the new transport's initial focus.
@@ -176,6 +211,7 @@ struct TVPlayerView: View {
         }
 #endif
         .task(id: current.id) { await start(current) }
+        .task(id: introProbe) { [introProbe] in await refineIntro(introProbe) }
         .task(id: "skips-\(current.id)") { await loadSkips(current) }
         .task(id: "queue-\(current.id)") { await loadQueue(current) }
         .task(id: "pause-info-\(current.id)-\(fetchedSeries?.id ?? "")") {
@@ -186,13 +222,24 @@ struct TVPlayerView: View {
             overlayInfo = found
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: controller.playing)
+        .onChange(of: playbackPhase) { _, phase in
+            if phase != .active { savePlaybackPosition() }
+        }
+        .onChange(of: controller.playing) { wasPlaying, playing in
+            if wasPlaying && !playing { savePlaybackPosition() }
+        }
         .onChange(of: controller.ended) { _, ended in
             if !ended { cancelledNextID = nil }
         }
         .onChange(of: reachedCredits) { _, reached in
             if reached && !exiting { controller.creditAsWatched(creditsStart: timings.creditsStart) }
         }
-        .onDisappear { exiting = true; controller.close() }
+        .onDisappear { exiting = true; qualityChange?.cancel(); controller.close() }
+    }
+
+    private func savePlaybackPosition() {
+        guard !loading, !exiting, controller.currentMediaID == current.id, !controller.ended else { return }
+        controller.persist()
     }
 
     private func exitPlayer() {
@@ -371,19 +418,41 @@ struct TVPlayerView: View {
 
     private func chooseQuality(_ mode: VideoQuality) {
         guard let stream = mode.select(from: streams) else { return }
-        qualityMode = mode
-        automaticQuality = mode == .automatic
-        select(stream)
+        select(stream, mode: mode, automatic: mode == .automatic)
     }
 
     private func choose(_ stream: StreamChoice) {
-        automaticQuality = false
-        qualityMode = VideoQuality.allCases.first { $0.height == VideoQuality.resolution(stream.quality) } ?? .automatic
-        select(stream)
+        let mode = VideoQuality.allCases.first { $0.height == VideoQuality.resolution(stream.quality) } ?? .automatic
+        select(stream, mode: mode, automatic: false)
     }
 
-    private func select(_ stream: StreamChoice) {
+    private func select(_ stream: StreamChoice, mode: VideoQuality, automatic: Bool) {
+        qualityChange?.cancel()
+        qualityChange = nil
         let sameStream = quality == stream.id && controller.error == nil && controller.hasItem
+#if DEBUG
+        let fixture = UITestSupport.playerFixtureEnabled
+#else
+        let fixture = false
+#endif
+        if !sameStream, controller.hasNativeItem, controller.error == nil, !controller.ended,
+           !controller.usesCompatibility, !VideoQuality.looksLikeHLS(stream),
+           !fixture {
+            let mediaID = current.id
+            qualityChange = Task { @MainActor in
+                let changed = await controller.switchNativeQuality(to: stream.url)
+                guard !Task.isCancelled, !exiting, current.id == mediaID else { return }
+                qualityChange = nil
+                guard changed else { return }
+                quality = stream.id
+                qualityMode = mode
+                automaticQuality = automatic
+                applyQualityHint()
+            }
+            return
+        }
+        qualityMode = mode
+        automaticQuality = automatic
         quality = stream.id
         if sameStream { applyQualityHint() }
         else { open(current, stream: stream, resume: controller.position) }
@@ -446,6 +515,7 @@ struct TVPlayerView: View {
 
     private func start(_ media: Media) async {
         guard !exiting else { return }
+        qualityChange?.cancel(); qualityChange = nil
         controller.close(); controller.resetSubtitles(preferred: subtitleLanguage == "off" ? nil : subtitleLanguage)
         streams = []; externalTracks = []; quality = nil; loading = true; resolutionError = nil
         async let tracks = SourceClient().subtitles(media)
@@ -567,7 +637,17 @@ struct SystemPlayer: UIViewControllerRepresentable {
         Task { @MainActor in report("avkit-detach") }
         coordinator.playPause = {}
         coordinator.trace = { _ in }
-        controller.player = nil
+        if controller.player?.isMuted == true {
+            // Retiring AVKit can block the rendering transaction. Let the new
+            // surface commit before releasing the old muted decoder.
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(100))
+                controller.player?.pause()
+                controller.player = nil
+            }
+        } else {
+            controller.player = nil
+        }
     }
 }
 

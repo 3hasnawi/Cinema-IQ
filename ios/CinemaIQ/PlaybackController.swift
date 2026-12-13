@@ -27,7 +27,11 @@ struct MediaOption: Identifiable, Hashable {
 /// Owns the AVPlayer. Every control of the player (quality, subtitles, audio, speed) goes through here so the
 /// screen has one set of controls instead of the system ones plus an overlay.
 @MainActor final class PlaybackController: ObservableObject {
+#if os(tvOS)
+    @Published private(set) var player = AVPlayer()
+#else
     let player = AVPlayer()
+#endif
     let compatibility = CompatibilityPlayback()
     @Published private(set) var usesCompatibility = false
     @Published private(set) var hasNativeItem = false
@@ -161,6 +165,13 @@ struct MediaOption: Identifiable, Hashable {
         if resume.isFinite && resume > 0 { nativeSeeks.enqueue(resume) }
         player.replaceCurrentItem(with: item)
         hasNativeItem = true
+        observeNative(item)
+        player.defaultRate = rate
+        applyNativeQuality()
+        if shouldPlay { player.play() }
+    }
+
+    private func observeNative(_ item: AVPlayerItem) {
 #if DEBUG
         nativeItemGenerationForTesting += 1
         recordNativeEventForTesting("replace")
@@ -209,10 +220,129 @@ struct MediaOption: Identifiable, Hashable {
             Task { @MainActor in self?.tick() }
         }
         selectionTask = Task { [weak self] in await self?.loadSelectionGroups(item) }
-        player.defaultRate = rate
-        applyNativeQuality()
-        if shouldPlay { player.play() }
     }
+
+#if os(tvOS)
+    @Published private(set) var preparedPlayer: AVPlayer?
+    var videoPlayers: [AVPlayer] {
+        guard let preparedPlayer, preparedPlayer !== player else { return [player] }
+        return [preparedPlayer, player]
+    }
+    @MainActor private final class PendingQualitySeek { var finished: Bool? }
+
+    /// Keep the current decoder, its audio session and progress writer alive until
+    /// the alternative file is playing at the same point on the same timeline.
+    func switchNativeQuality(to url: URL) async -> Bool {
+        let source = player
+        guard let original = source.currentItem, original.status == .readyToPlay,
+              !source.isExternalPlaybackActive, !externalPlayback, !ended else { return false }
+        let item = AVPlayerItem(url: url)
+        item.preferredForwardBufferDuration = 5
+        let next = AVPlayer()
+        // Keep the audio clock running silently so enabling sound does not
+        // require the new decoder to start a second time.
+        next.volume = 0
+        next.isMuted = source.isMuted
+        next.defaultRate = source.defaultRate
+        item.externalMetadata = original.externalMetadata
+        next.appliesMediaSelectionCriteriaAutomatically = false
+        next.automaticallyWaitsToMinimizeStalling = false
+        next.replaceCurrentItem(with: item)
+        preparedPlayer = next
+        let deadline = ContinuousClock.now + .seconds(24)
+        func valid() -> Bool {
+            !Task.isCancelled && ContinuousClock.now < deadline && player === source &&
+            source.currentItem === original && !ended && !usesCompatibility &&
+            !source.isExternalPlaybackActive && item.status != .failed && error == nil
+        }
+        defer {
+            if preparedPlayer === next { preparedPlayer = nil }
+            if player !== next {
+                next.pause()
+                item.cancelPendingSeeks()
+                next.replaceCurrentItem(with: nil)
+            }
+        }
+        // The source clock keeps moving while metadata and byte ranges arrive.
+        // Re-read it after every seek, including seeks made with the remote.
+        var lastSample: Double?
+        var aligned = 0
+        var lead = 0.16
+        var attempts = 0
+        while valid() {
+            guard item.status == .readyToPlay, !nativeSeeks.isPending,
+                  source.timeControlStatus != .waitingToPlayAtSpecifiedRate else {
+                try? await Task.sleep(for: .milliseconds(50))
+                continue
+            }
+            let live = source.currentTime().seconds
+            let length = item.duration.seconds
+            guard live.isFinite, length.isFinite, abs(length - original.duration.seconds) < 1,
+                  live >= 0, live + 1 < length else { return false }
+            let speed = source.rate
+            let sample = next.currentTime().seconds
+            let delta = sample - live
+            if !delta.isFinite || delta < -0.10 || delta > 1.5 || (speed == 0 && abs(delta) > 0.04) {
+                aligned = 0
+                attempts += 1
+                guard attempts <= 7 else { return false }
+                if next.rate > 0 && delta < -0.10 {
+                    lead = min(0.65, lead + min(-delta, 0.25))
+                }
+                next.pause()
+                let target = CMTime(seconds: live + Double(speed) * (lead + 0.22), preferredTimescale: 600)
+                lastSample = nil
+                let pending = PendingQualitySeek()
+                item.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { finished in
+                    Task { @MainActor in pending.finished = finished }
+                }
+                while valid() && pending.finished == nil {
+                    try? await Task.sleep(for: .milliseconds(20))
+                }
+                guard pending.finished == true else { return false }
+                continue
+            }
+            // Start just ahead of the source to cover decoder startup latency.
+            if speed > 0 && next.rate == 0 && delta > Double(speed) * lead {
+                next.pause()
+                aligned = 0
+            } else if speed != 0 && next.rate != speed {
+                next.playImmediately(atRate: speed)
+                aligned = 0
+            } else if speed == 0 && next.rate != 0 {
+                next.pause()
+                aligned = 0
+            } else if (speed == 0 || next.timeControlStatus == .playing) &&
+                        item.presentationSize.height > 0 && !item.isPlaybackBufferEmpty {
+                if speed == 0 || sample > (lastSample ?? sample) { aligned += 1 }
+                else { aligned = 0 }
+                if aligned >= 3 && delta <= 0.10 { break }
+                if aligned >= 3 && delta > 0.10 && speed > 0 {
+                    lead = max(0.05, lead - delta)
+                    next.pause()
+                    aligned = 0
+                }
+            } else { aligned = 0 }
+            lastSample = sample
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        guard valid(), aligned >= 3 else { return false }
+        let volume = source.volume
+        let resume = next.currentTime().seconds
+        removeNativeObservers()
+        source.isMuted = true
+        // The old view keeps rendering silently until SwiftUI detaches it.
+        currentURL = url
+        player = next
+        next.volume = volume
+        next.automaticallyWaitsToMinimizeStalling = true
+        nativeSeeks.reset()
+        observeNative(item)
+        position = resume
+        persist()
+        return true
+    }
+#endif
 
     private func applyPendingNativeSeek(_ item: AVPlayerItem) {
         guard player.currentItem === item, item.status == .readyToPlay,
@@ -514,20 +644,27 @@ struct MediaOption: Identifiable, Hashable {
     private func releaseNative() {
         // Invalidate completion ownership before cancellation invokes its callbacks.
         nativeSeeks.reset()
+        removeNativeObservers()
+        player.currentItem?.cancelPendingSeeks()
+        player.currentItem?.asset.cancelLoading()
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        hasNativeItem = false
+    }
+
+    private func removeNativeObservers() {
+#if os(tvOS)
+        preparedPlayer = nil
+#endif
 #if DEBUG
         if let jumpTokenForTesting { NotificationCenter.default.removeObserver(jumpTokenForTesting) }
         jumpTokenForTesting = nil
 #endif
         selectionTask?.cancel(); selectionTask = nil
-        player.currentItem?.cancelPendingSeeks()
-        player.currentItem?.asset.cancelLoading()
-        player.pause()
         if let timer { player.removeTimeObserver(timer) }; timer = nil
         if let endToken { NotificationCenter.default.removeObserver(endToken) }; endToken = nil
         if let failureToken { NotificationCenter.default.removeObserver(failureToken) }; failureToken = nil
         statusObservation = nil; controlObservation = nil
         legibleGroup = nil; audibleGroup = nil; embeddedSubtitles = []; audioOptions = []; audioID = nil
-        player.replaceCurrentItem(with: nil)
-        hasNativeItem = false
     }
 }
