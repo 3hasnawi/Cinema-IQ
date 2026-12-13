@@ -11,6 +11,9 @@ struct TVPlayerView: View {
     @EnvironmentObject private var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
     @State private var active: Media?
+    @State private var cancelledNextID: String?
+    @State private var timedMediaID: String?
+    @AppStorage("tvos.playback.autoplayNext.v1") private var autoplayNext = true
     /// The season list when playback started without one (from continue watching).
     @State private var fetchedQueue: [Media] = []
     @State private var streams: [StreamChoice] = []
@@ -38,17 +41,36 @@ struct TVPlayerView: View {
     private func following(_ media: Media) -> Media? {
         let list = queue
         guard let index = list.firstIndex(where: { $0.id == media.id }), list.indices.contains(index + 1) else { return nil }
-        return list[index + 1]
+        let candidate = list[index + 1]
+        guard media.episode > 0, candidate.episode > 0, candidate.id != media.id,
+              media.seriesID.isEmpty || candidate.seriesID.isEmpty || candidate.seriesID == media.seriesID else { return nil }
+        return candidate
     }
+    private var timings: SkipSegments { timedMediaID == current.id ? skips : SkipSegments() }
     private var offerNext: Bool {
-        guard next != nil else { return false }
-        if controller.ended { return true }
-        // From the start of the end credits when IntroDB knows it, else in the last 20 seconds.
-        if let credits = skips.creditsStart, controller.duration > 0, credits < controller.duration, controller.position >= credits { return true }
-        guard let left = controller.remaining else { return false }
-        return left <= 20
+        next != nil && controller.currentMediaID == current.id &&
+            (controller.ended || timings.offersNext(at: controller.position, duration: controller.duration))
     }
-    private var inIntro: Bool { skips.inIntro(controller.position) }
+    private var reachedCredits: Bool {
+        current.episode > 0 && controller.currentMediaID == current.id &&
+            timings.inCredits(controller.position, duration: controller.duration)
+    }
+    private var introTarget: Double? {
+        guard controller.currentMediaID == current.id, !controller.ended else { return nil }
+        return timings.introTarget(at: controller.position, duration: controller.duration)
+    }
+    private var actionTitle: String? {
+        if introTarget != nil { return "تخطي المقدمة" }
+        return offerNext ? "الحلقة التالية" : nil
+    }
+    private func performContextAction() {
+        guard !exiting, controller.currentMediaID == current.id else { return }
+        if let end = introTarget { controller.seek(to: end) }
+        else if offerNext, let next {
+            controller.creditAsWatched(creditsStart: reachedCredits ? timings.creditsStart : nil)
+            active = next
+        }
+    }
 
     var body: some View {
         ZStack {
@@ -58,17 +80,20 @@ struct TVPlayerView: View {
             if !exiting {
             // On an error the system player is taken away, so the remote reaches the panel's buttons and Menu.
             if failure == nil {
-            if controller.usesCompatibility {
+            if controller.ended, controller.currentMediaID == current.id, !loading, autoplayNext, cancelledNextID != current.id,
+               current.episode > 0, let next, next.episode > 0 {
+                TVNextEpisodeCard(episode: next, play: { active = next },
+                                  cancel: { cancelledNextID = current.id })
+                    .id(next.id)
+            } else if controller.usesCompatibility {
                 TVCompatibilityTransport(controller: controller, close: exitPlayer,
-                    actionTitle: inIntro ? "تخطي المقدمة" : (offerNext ? next.map { "الحلقة \($0.episode)" } : nil),
-                    contextualAction: {
-                        if inIntro, let end = skips.introEnd { controller.seek(to: end) }
-                        else if offerNext, let next { active = next }
-                    }) { focus in compatibilityOptions(focus) }
+                    title: current.episode > 0 ? current.subtitle : current.title,
+                    previewURL: streams.first(where: { $0.id == quality })?.url,
+                    actionTitle: actionTitle, contextualAction: performContextAction) { focus in compatibilityOptions(focus) }
             } else if controller.hasNativeItem {
             SystemPlayer(player: controller.player, title: current.episode > 0 ? "الموسم \(current.season) · الحلقة \(current.episode)" : current.title,
                          subtitle: current.episode > 0 ? current.title : "",
-                         menuKey: menuKey, menus: { menus }, actionKey: inIntro ? "intro" : (offerNext ? (next?.id ?? "") : ""), actions: { actions },
+                         menuKey: menuKey, menus: { menus }, actionKey: current.id + "|" + (actionTitle ?? ""), actions: { actions },
                          episodesKey: queue.map(\.id).joined(separator: ",") + "|" + current.id, episodes: { episodesPanel },
                          playPause: {
 #if DEBUG
@@ -101,7 +126,7 @@ struct TVPlayerView: View {
             }
             VStack {
                 Spacer()
-                if let cue = controller.cue {
+                if let cue = controller.cue, !controller.ended {
                     SubtitleText(text: cue, size: subtitleSize, background: subtitleBackground)
                         .padding(.horizontal, 120).padding(.bottom, 90)
                 }
@@ -161,6 +186,12 @@ struct TVPlayerView: View {
             overlayInfo = found
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: controller.playing)
+        .onChange(of: controller.ended) { _, ended in
+            if !ended { cancelledNextID = nil }
+        }
+        .onChange(of: reachedCredits) { _, reached in
+            if reached && !exiting { controller.creditAsWatched(creditsStart: timings.creditsStart) }
+        }
         .onDisappear { exiting = true; controller.close() }
     }
 
@@ -196,6 +227,8 @@ struct TVPlayerView: View {
         parts.append(controller.audioOptions.map(\.id).joined(separator: ","))
         parts.append(controller.audioID ?? "")
         parts.append(String(controller.rate))
+        parts.append(String(autoplayNext))
+        parts.append(String(queue.count > 1))
         parts.append(controller.mode.rawValue)
         return parts.joined(separator: "|")
     }
@@ -251,6 +284,10 @@ struct TVPlayerView: View {
         items.append(UIMenu(title: "محرك التشغيل", image: UIImage(systemName: "play.rectangle"), children: IPTVPlaybackMode.allCases.map { mode in
             UIAction(title: mode.title, state: controller.mode == mode ? .on : .off) { _ in controller.chooseEngine(mode) }
         } + [UIAction(title: "VideoLAN VLCKit · LGPL 2.1+", attributes: .disabled) { _ in }]))
+        if queue.count > 1 {
+            items.append(UIAction(title: "تشغيل الحلقة التالية تلقائيًا", image: UIImage(systemName: "forward.end.fill"),
+                                  state: autoplayNext ? .on : .off) { _ in autoplayNext.toggle() })
+        }
         return items
     }
 
@@ -293,6 +330,7 @@ struct TVPlayerView: View {
                 .focused(focus, equals: "engine").accessibilityIdentifier("tv.movie.compatibility.engine")
             if queue.count > 1 {
                 Menu {
+                    Toggle("تشغيل الحلقة التالية تلقائيًا", isOn: $autoplayNext)
                     ForEach(queue) { episode in
                         Button("الموسم \(episode.season) · الحلقة \(episode.episode) · \(episode.title)") { active = episode }
                     }
@@ -324,11 +362,9 @@ struct TVPlayerView: View {
     }
 
     private var actions: [UIAction] {
-        if inIntro, let end = skips.introEnd {
-            return [UIAction(title: "تخطي المقدمة", image: UIImage(systemName: "forward.fill")) { _ in controller.seek(to: end) }]
-        }
-        guard offerNext, let next else { return [] }
-        return [UIAction(title: "الحلقة \(next.episode)", image: UIImage(systemName: "forward.end.fill")) { _ in active = next }]
+        guard let title = actionTitle else { return [] }
+        let symbol = introTarget != nil ? "forward.fill" : "forward.end.fill"
+        return [UIAction(title: title, image: UIImage(systemName: symbol)) { _ in performContextAction() }]
     }
 
     // MARK: Playback
@@ -374,7 +410,10 @@ struct TVPlayerView: View {
         let playbackURL = stream.url
 #endif
         controller.open(media, url: playbackURL, resume: resume) { seconds, duration, completed in
-            library.save(media, seconds: seconds, duration: duration, completed: completed, next: completed ? following(media) : nil)
+            let watched = completed || (media.episode > 0 && timedMediaID == media.id &&
+                                        skips.inCredits(seconds, duration: duration))
+            library.save(media, seconds: seconds, duration: duration, completed: watched,
+                         next: watched ? library.remainingEpisode(after: media, in: queue) : nil)
         }
 #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--cinema-ui-testing-pending-pause") {
@@ -388,10 +427,12 @@ struct TVPlayerView: View {
 
     /// IntroDB timings for what plays (optional: a miss changes nothing).
     private func loadSkips(_ media: Media) async {
+        timedMediaID = nil
         skips = SkipSegments()
         let found = await SkipTimings.load(media, series: selection.series ?? fetchedSeries, omdb: OMDb.shared)
-        guard !Task.isCancelled else { return }
+        guard !exiting, current.id == media.id, !Task.isCancelled else { return }
         skips = found.segments
+        timedMediaID = media.id
         if fetchedSeries == nil { fetchedSeries = found.series }
     }
 
@@ -560,7 +601,8 @@ struct PlayerEpisodesRow: View {
                                 }
                                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                                 .hoverEffect(.highlight)
-                            Text(multiSeason ? "م\(episode.season) · الحلقة \(episode.episode)" : "الحلقة \(episode.episode)")
+                            let number = multiSeason ? episode.subtitle : "الحلقة \(episode.episode)"
+                            Text(episode.episodeTitle.isEmpty ? number : number + " · " + episode.episodeTitle)
                                 .font(.caption).lineLimit(1).frame(width: 380, alignment: .leading)
                         }
                         .buttonStyle(.borderless)
@@ -574,5 +616,61 @@ struct PlayerEpisodesRow: View {
             .onAppear { proxy.scrollTo(currentID, anchor: .center) }
         }
         .environment(\.layoutDirection, .rightToLeft)
+    }
+}
+
+/// Only replaces the transport once playback has actually ended. Back leaves the episode available for replay.
+private struct TVNextEpisodeCard: View {
+    let episode: Media
+    let play: () -> Void
+    let cancel: () -> Void
+    @Environment(\.scenePhase) private var phase
+    @State private var seconds = 8
+    @State private var resolved = false
+    @FocusState private var cancelFocused: Bool
+
+    private func finish(_ action: () -> Void) {
+        guard !resolved else { return }
+        resolved = true
+        action()
+    }
+
+    var body: some View {
+        HStack(spacing: 56) {
+            if !episode.backdrop.isEmpty || !episode.poster.isEmpty {
+                Artwork(url: episode.backdrop.isEmpty ? episode.poster : episode.backdrop)
+                    .frame(width: episode.backdrop.isEmpty ? 210 : 560, height: 315)
+                    .clipShape(RoundedRectangle(cornerRadius: 24))
+            }
+            VStack(alignment: .leading, spacing: 18) {
+                Text("الحلقة التالية").font(.callout.bold()).foregroundStyle(TVTheme.accent)
+                Text(episode.episodeTitle.isEmpty ? episode.title : episode.episodeTitle)
+                    .font(.title2.bold()).lineLimit(2)
+                Text(episode.subtitle).foregroundStyle(.white.opacity(0.8))
+                HStack(spacing: 30) {
+                    Button { finish(play) } label: {
+                        Label(cancelFocused ? "تشغيل الآن" : "تشغيل خلال \(seconds) ث", systemImage: "play.fill")
+                            .monospacedDigit().frame(minWidth: 245)
+                    }.accessibilityIdentifier("tv.player.upNext")
+                    Button("إلغاء") { finish(cancel) }.focused($cancelFocused)
+                        .accessibilityIdentifier("tv.player.cancelNext")
+                }.padding(.top, 14)
+            }.frame(width: 690, alignment: .leading)
+        }
+        .padding(48)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 44))
+        .overlay { RoundedRectangle(cornerRadius: 44).stroke(.white.opacity(0.15)) }
+        .environment(\.layoutDirection, .rightToLeft)
+        .onExitCommand { finish(cancel) }
+        .onPlayPauseCommand { finish(play) }
+        .task(id: phase == .active && !cancelFocused) {
+            guard phase == .active, !cancelFocused else { return }
+            while seconds > 0 {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard !Task.isCancelled, !resolved, !cancelFocused else { return }
+                seconds -= 1
+            }
+            finish(play)
+        }
     }
 }
