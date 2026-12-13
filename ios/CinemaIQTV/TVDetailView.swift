@@ -25,16 +25,14 @@ struct TVDetailView: View {
     /// OMDb's ratings and first-shown dates, by season.
     @State private var omdbSeasons: [Int: OMDbSeason] = [:]
     @State private var belowFold = false
-    @State private var showStory = false
     @State private var trailerID: String?
     @State private var trailerUnavailable = false
     @State private var trailerMessage = ""
     @State private var trailerLoading = false
     @State private var trailerTask: Task<Void, Never>?
     @FocusState private var focus: DetailFocus?
-    @FocusState private var storyCloseFocused: Bool
 
-    enum DetailFocus: Hashable { case play, trailer, list, story, seasons }
+    enum DetailFocus: Hashable { case play, trailer, list, seasons }
 
     private var current: Media { media ?? initial }
     private var episodes: [Media] { seasons.first { $0.id == seasonID }?.episodes ?? [] }
@@ -100,12 +98,6 @@ struct TVDetailView: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .defaultFocus($focus, .play)
-        .fullScreenCover(isPresented: $showStory, onDismiss: {
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(100))
-                focus = .story
-            }
-        }) { storyPage.environment(\.layoutDirection, .rightToLeft) }
         .task {
             let source = try? ContentSource.owner(of: initial.id)
             let rows = router.collections.filter { row in
@@ -143,6 +135,14 @@ struct TVDetailView: View {
 
     // MARK: Above the fold
 
+    private var overview: some View {
+        Text(story).font(.callout).foregroundStyle(.white.opacity(0.85))
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("tv.detail.overview")
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 24) {
             Spacer(minLength: 0)
@@ -151,10 +151,15 @@ struct TVDetailView: View {
             if let error { Text(error).font(.callout).foregroundStyle(.red) }
             FactsLine(facts: facts)
             if !story.isEmpty {
-                Text(story).font(.callout).foregroundStyle(.white.opacity(0.85))
-                    .lineLimit(4).multilineTextAlignment(.leading)
-                    .frame(maxWidth: 1000, alignment: .leading)
-                    .focusable(false).accessibilityIdentifier("tv.detail.overview")
+                ViewThatFits(in: .vertical) {
+                    overview.focusable(false)
+                    ScrollView(.vertical) { overview }
+                        .frame(height: 195)
+                        .focusable().focusEffectDisabled()
+                        .accessibilityLabel("وصف العمل")
+                }
+                .frame(maxWidth: 1000, maxHeight: 195, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 22) {
                 Button { if let target { player.play(target, queue: target.episode > 0 ? queue : [], series: seriesContext) } } label: {
@@ -182,15 +187,6 @@ struct TVDetailView: View {
                 .focusEffectDisabled()
                 .accessibilityIdentifier("tv.detail.list")
                 .focused($focus, equals: .list)
-                if !story.isEmpty {
-                    Button { showStory = true } label: {
-                        Image(systemName: "info").font(.system(size: 28, weight: .semibold))
-                            .frame(width: 76, height: 76).contentShape(Circle())
-                    }
-                    .buttonStyle(TVCircleButtonStyle()).focusEffectDisabled()
-                    .accessibilityLabel("قراءة الوصف كاملًا").accessibilityIdentifier("tv.detail.story")
-                    .focused($focus, equals: .story)
-                }
             }.focusSection()
             HStack(alignment: .top, spacing: 32) {
                 credit("بطولة", people.prefix(3).map(\.name).joined(separator: "، "))
@@ -248,30 +244,6 @@ struct TVDetailView: View {
                 Text(value).font(.caption).foregroundStyle(.white.opacity(0.85)).lineLimit(2)
             }
         }
-    }
-
-    private var storyPage: some View {
-        ZStack {
-            ShowcaseBackground(url: artwork, fallbackURL: TVArtworkSelection.providerFallback(for: current, excluding: artwork), belowFold: true)
-            VStack(spacing: 30) {
-                HStack {
-                    Text(current.title).font(.title2.bold())
-                    Spacer()
-                    Button { showStory = false } label: {
-                        Image(systemName: "xmark").font(.system(size: 28, weight: .semibold)).frame(width: 76, height: 76)
-                    }
-                    .buttonStyle(TVCircleButtonStyle()).focusEffectDisabled().focused($storyCloseFocused)
-                    .accessibilityLabel("إغلاق الوصف").accessibilityIdentifier("tv.detail.story.close")
-                }
-                ScrollView {
-                    Text(story).font(.body).multilineTextAlignment(.leading).frame(maxWidth: 1200)
-                        .focusable().focusEffectDisabled()
-                }
-            }
-            .padding(80)
-        }
-        .defaultFocus($storyCloseFocused, true)
-        .onExitCommand { showStory = false }
     }
 
     // MARK: Below the fold
