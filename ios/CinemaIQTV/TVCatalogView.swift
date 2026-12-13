@@ -12,28 +12,40 @@ struct TVCatalogView: View {
     }
 }
 
-/// Native tvOS search (system keyboard and dictation), with movies and series results.
+/// Local suggestions stay scoped to the active library. The provider only receives the confirmed query.
 struct TVSearchView: View {
     @AppStorage(SourcePreference.key) private var sourceName = SourcePreference.fallback.rawValue
+    @EnvironmentObject private var library: LibraryStore
     @State private var query = ""
+    private var suggestions: [String] {
+        var seen = Set<String>()
+        return (Array(library.recent.prefix(24)) + Array(library.favorites.prefix(24)))
+            .filter { ($0.isSeries || $0.episode > 0) == series }
+            .map { $0.title.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
     @State private var series = false
     private var trimmed: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     var body: some View {
         VStack(spacing: 0) {
-            TVKeyboardField(title: "اسم الفيلم أو المسلسل", text: $query, returnKey: .search)
-                .frame(maxWidth: 1150).padding(.vertical, 28)
-                .accessibilityIdentifier("tv.search.input")
+            HStack(spacing: 24) {
+                TVKeyboardField(title: "اسم الفيلم أو المسلسل", text: $query, returnKey: .search,
+                                suggestions: suggestions)
+                    .accessibilityIdentifier("tv.search.input")
+                if !trimmed.isEmpty {
+                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                        .accessibilityLabel("مسح البحث")
+                }
+            }.frame(maxWidth: 1150).padding(.vertical, 28)
+            Picker("النوع", selection: $series) {
+                Text("أفلام").tag(false)
+                Text("مسلسلات").tag(true)
+            }
+            .pickerStyle(.segmented).frame(maxWidth: 600).padding(.bottom, 20)
             if trimmed.isEmpty {
                 ContentUnavailableView("ابحث في \(SourcePreference.source(sourceName).title)", systemImage: "magnifyingglass",
                                        description: Text("اكتب اسم الفيلم أو المسلسل."))
             } else {
-                Picker("النوع", selection: $series) {
-                    Text("أفلام").tag(false)
-                    Text("مسلسلات").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 600)
-                .padding(.top, 20)
                 TVGrid(source: SourcePreference.source(sourceName), series: series, query: trimmed, title: nil)
                     .id("\(sourceName)/\(series)/\(trimmed)")
             }

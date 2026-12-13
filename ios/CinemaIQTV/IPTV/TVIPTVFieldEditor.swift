@@ -97,6 +97,7 @@ struct TVKeyboardField: View {
     var contentType: UITextContentType? = nil
     var returnKey: UIReturnKeyType = .done
     var secure = false
+    var suggestions: [String] = []
     var finished: (Bool) -> Void = { _ in }
     @State private var presented = false
     @State private var draft = ""
@@ -149,6 +150,12 @@ private struct TVKeyPanel: View {
         case .symbols: letters = ["!@#$%^&*()", "-_=+[]{}<>", ":;/?.~,|\\`", "'\"،؛؟…ـ÷×°"]
         }
         return ["1234567890"] + letters
+    }
+    private var matches: [String] {
+        let query = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Array(field.suggestions.lazy.filter {
+            query.isEmpty || $0.localizedCaseInsensitiveContains(query)
+        }.prefix(3))
     }
     private var submitTitle: String {
         switch field.returnKey { case .next: return "التالي"; case .search: return "بحث"; default: return "تم" }
@@ -204,6 +211,21 @@ private struct TVKeyPanel: View {
                             }
                         }
                     }
+                }
+                if !field.suggestions.isEmpty {
+                    HStack(spacing: 12) {
+                        ForEach(matches, id: \.self) { match in
+                            Button { draft = match; close(true) } label: {
+                                Label(match, systemImage: "magnifyingglass")
+                                    .font(.system(size: 26, weight: .medium)).lineLimit(1)
+                                    .padding(.horizontal, 16).frame(maxWidth: .infinity, minHeight: 68)
+                            }
+                            .buttonStyle(TVKeyAppearance(primary: false)).focusEffectDisabled()
+                        }
+                        if matches.isEmpty {
+                            Text("اضغط بحث لعرض النتائج من المصدر").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }.frame(height: 68).environment(\.layoutDirection, .rightToLeft)
                 }
                 if field.contentType == .URL || field.contentType == .emailAddress {
                     HStack(spacing: 12) {

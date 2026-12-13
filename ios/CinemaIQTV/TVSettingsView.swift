@@ -12,6 +12,7 @@ struct TVSettingsView: View {
     @AppStorage(SubtitlePreference.languageKey) private var subtitleLanguage = "ar"
     @AppStorage(SubtitlePreference.backgroundKey) private var subtitleBackground = 0.5
     @AppStorage(TVPlaybackPreference.qualityKey) private var preferredQuality = VideoQuality.automatic.rawValue
+    @AppStorage("tvos.playback.autoplayNext.v1") private var autoplayNext = true
     @State private var selected = SettingsSection.source
     @State private var lastRow: SettingsRow?
     @State private var focusTask: Task<Void, Never>?
@@ -52,7 +53,7 @@ struct TVSettingsView: View {
             switch self {
             case .source: return "اختر المصدر الذي تدعمه شبكتك وأدر مصادر المحتوى الإضافية."
             case .account: return "حساب Cinema iQ والملفات الشخصية ومزامنة مكتبتك وتقدم المشاهدة."
-            case .playback: return "اختر الجودة المفضلة عند بدء تشغيل الأفلام والحلقات."
+            case .playback: return "اختر جودة الفيديو وطريقة الانتقال بين الحلقات."
             case .subtitles: return "اللغة المفضلة وحجم الخط والخلفية، مع معاينة مباشرة."
             case .about: return "Cinema iQ على Apple TV."
             }
@@ -142,6 +143,12 @@ struct TVSettingsView: View {
             } header: { Text("جودة الفيديو") } footer: {
                 Text("يفضل التطبيق الجودة المختارة ويستخدم المتاح من المصدر عند غيابها. «تلقائي» يكيّف الجودة مع الاتصال عندما يدعم المصدر البث المتكيف؛ بعض المصادر توفر روابط بجودات ثابتة فقط.")
             }
+            Section {
+                Toggle("تشغيل الحلقة التالية تلقائيًا", isOn: $autoplayNext)
+                    .accessibilityIdentifier("tv.settings.autoplayNext")
+            } header: { Text("المسلسلات") } footer: {
+                Text("بعد انتهاء الحلقة لديك ٨ ثوانٍ لإلغاء الانتقال بالريموت.")
+            }
         case .subtitles:
             Section("خيارات الترجمة") {
                 optionRow(.language, "الترجمة المفضلة", value: title(SubtitlePreference.languages, subtitleLanguage),
@@ -228,7 +235,15 @@ private struct TVAccountRows: View {
         if !cloud.configured {
             Text("إعداد المزامنة غير متوفر في هذه النسخة.").foregroundStyle(TVTheme.muted)
         } else if let session = cloud.session {
-            LabeledContent("البريد", value: session.email)
+            HStack(spacing: 18) {
+                Image(systemName: "person.crop.circle.fill").font(.title).foregroundStyle(TVTheme.accent)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(session.email).lineLimit(1).truncationMode(.middle).privacySensitive()
+                    Label(session.verified ? "البريد مؤكّد" : "بانتظار تأكيد البريد",
+                          systemImage: session.verified ? "checkmark.seal.fill" : "envelope")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }.padding(.vertical, 10)
             if !session.verified {
                 Button("تحققت من البريد") { Task { await cloud.checkVerification() } }
                 Button("إعادة إرسال رابط التأكيد") { Task { await cloud.resendVerification() } }
@@ -239,6 +254,7 @@ private struct TVAccountRows: View {
                 ForEach(cloud.profiles) { profile in
                     Button { Task { await cloud.choose(profile: profile.id) } } label: {
                         HStack {
+                            Image(systemName: profile.id == cloud.profileID ? "person.fill" : "person")
                             Text(profile.name)
                             Spacer()
                             if profile.id == cloud.profileID { Image(systemName: "checkmark").foregroundStyle(TVTheme.accent) }
