@@ -17,6 +17,7 @@ struct TVHomeView: View {
     @EnvironmentObject private var router: TVRouter
     @FocusState private var featuredFocus: Bool
     @State private var heroInfo: OMDbInfo?
+    @State private var imdbPoster = ""
     @State private var heroTMDB: TMDBWork?
     @State private var heroInfoID = ""
     @State private var heroTMDBID = ""
@@ -34,17 +35,22 @@ struct TVHomeView: View {
     private var currentHeroInfo: OMDbInfo? { heroInfoID == hero?.id ? heroInfo : nil }
     private var heroArtwork: String {
         guard let hero else { return "" }
-        return TVArtworkSelection.url(for: hero, tmdb: heroTMDBID == hero.id ? heroTMDB : nil, fallbackPoster: currentHeroInfo?.largePoster ?? "")
+        if heroInfoID == hero.id, !imdbPoster.isEmpty { return imdbPoster }
+        return alternateArtwork
+    }
+    private var alternateArtwork: String {
+        guard let hero else { return "" }
+        return TVArtworkSelection.url(for: hero, tmdb: heroTMDBID == hero.id ? heroTMDB : nil)
     }
     private var recent: [Media] { library.recent.filter { (try? ContentSource.owner(of: $0.id)) == source } }
 
     var body: some View {
         GeometryReader { proxy in
-            let showcase = proxy.size.height * 0.64
+            let showcase = proxy.size.height
             ZStack {
-                ShowcaseBackground(url: heroArtwork, fallbackURL: hero.map { TVArtworkSelection.providerFallback(for: $0, excluding: heroArtwork) } ?? "", belowFold: belowFold)
+                ShowcaseBackground(url: heroArtwork, fallbackURL: heroArtwork != alternateArtwork ? alternateArtwork : hero.map { TVArtworkSelection.providerFallback(for: $0, excluding: heroArtwork) } ?? "", belowFold: belowFold)
                 ScrollView(.vertical) {
-                    VStack(alignment: .leading, spacing: 30) {
+                    VStack(alignment: .leading, spacing: 56) {
                         TVFeaturedHero(media: hero, info: currentHeroInfo, count: featured.count, index: heroIndex,
                                        focused: $featuredFocus, loading: loading, error: shelves.isEmpty ? error : nil,
                                        retry: { Task { await load() } }, open: { router.open($0) },
@@ -131,6 +137,12 @@ struct TVHomeView: View {
             let info = await OMDb.shared?.info(for: hero)
             guard !Task.isCancelled, self.hero?.id == hero.id else { return }
             heroInfo = info; heroInfoID = hero.id
+            imdbPoster = info?.largePoster ?? ""
+            if imdbPoster.isEmpty {
+                let url = await IMDbHeroPoster.lookup(hero)
+                guard !Task.isCancelled, self.hero?.id == hero.id else { return }
+                imdbPoster = url
+            }
         }
         .task(id: hero?.id) {
             guard let hero else { return }
@@ -189,5 +201,40 @@ struct TVHomeView: View {
         } catch {
             if !Task.isCancelled, loadID == request, sourceName == requestedSource { self.error = error.localizedDescription }
         }
+    }
+}
+
+/// Best-effort IMDb suggestions when OMDb has no poster. Never guess between remakes.
+private enum IMDbHeroPoster {
+    private struct Results: Decodable {
+        struct Entry: Decodable {
+            struct Artwork: Decodable { let imageUrl: String? }
+            let id, l, qid: String?
+            let y: Int?
+            let i: Artwork?
+        }
+        let d: [Entry]
+    }
+
+    static func lookup(_ media: Media) async -> String {
+        let title = (media.enTitle.isEmpty ? media.title : media.enTitle)
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let year = Int(media.year.prefix(4)), year >= 1888,
+              let initial = title.first, initial.isLetter || initial.isNumber,
+              title.count < 150, !title.contains("/"),
+              let root = URL(string: "https://v3.sg.media-imdb.com/suggestion/") else { return "" }
+        let url = root.appendingPathComponent(String(initial)).appendingPathComponent(title + ".json")
+        let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 4)
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let results = try? JSONDecoder().decode(Results.self, from: data) else { return "" }
+        let types = media.isSeries ? ["tvSeries", "tvMiniSeries"] : ["movie", "tvMovie"]
+        let matches = results.d.filter {
+            $0.id?.hasPrefix("tt") == true && $0.l?.lowercased() == title &&
+            $0.y == year && types.contains($0.qid ?? "")
+        }
+        guard matches.count == 1, let address = matches.first?.i?.imageUrl,
+              let image = URL(string: address), image.scheme == "https",
+              image.host == "m.media-amazon.com" else { return "" }
+        return address
     }
 }

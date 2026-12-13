@@ -288,8 +288,6 @@ struct ShowcaseBackground: View {
         ZStack {
             TVTheme.ink
             TVHeroArtwork(url: url, fallbackURL: fallbackURL)
-                .id(url)
-                .transition(.opacity)
             // Physical right edge: titles are RTL even when the device's system language is English.
             LinearGradient(stops: [
                 .init(color: .black.opacity(0.82), location: 0),
@@ -297,16 +295,8 @@ struct ShowcaseBackground: View {
                 .init(color: .clear, location: 1)
             ], startPoint: UnitPoint(x: 1, y: 0.5), endPoint: UnitPoint(x: 0.12, y: 0.5))
             .environment(\.layoutDirection, .leftToRight)
-            LinearGradient(colors: [.black.opacity(0.94), .black.opacity(0.4), .clear], startPoint: .bottom, endPoint: .center)
-            Rectangle()
-                .fill(.regularMaterial)
-                .mask {
-                    LinearGradient(stops: [
-                        .init(color: .black, location: 0.2),
-                        .init(color: .black.opacity(belowFold ? 1 : 0.45), location: 0.38),
-                        .init(color: .black.opacity(belowFold ? 1 : 0), location: 0.55)
-                    ], startPoint: .bottom, endPoint: .top)
-                }
+            LinearGradient(colors: [.black.opacity(0.62), .black.opacity(0.22), .clear], startPoint: .bottom, endPoint: .center)
+            Rectangle().fill(.regularMaterial).opacity(belowFold ? 1 : 0)
             Color.black.opacity(belowFold ? 0.65 : 0)
         }
         .ignoresSafeArea()

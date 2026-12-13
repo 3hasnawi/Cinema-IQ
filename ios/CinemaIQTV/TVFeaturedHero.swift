@@ -48,7 +48,7 @@ struct TVFeaturedHero: View {
                             .accessibilityHidden(true)
                         }
                     }
-                    .padding(.bottom, 22)
+                    .padding(.bottom, 62)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
