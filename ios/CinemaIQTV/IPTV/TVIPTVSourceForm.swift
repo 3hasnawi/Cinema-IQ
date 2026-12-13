@@ -16,8 +16,7 @@ struct TVIPTVSourceForm: View {
     @State private var message: String?
     @State private var submitting = false
     private enum Field: String { case name, address, username, password }
-    @State private var editing: Field?
-    @State private var editorID = UUID()
+    @State private var initialized = false
     @State private var pendingFocus: String?
     @Namespace private var formScope
     @Environment(\.resetFocus) private var resetFocus
@@ -40,10 +39,10 @@ struct TVIPTVSourceForm: View {
                     .padding(.horizontal, 76)
                     .focusScope(formScope)
                     .task(id: pendingFocus) {
-                        guard let target = pendingFocus, editing == nil else { return }
+                        guard let target = pendingFocus else { return }
                         proxy.scrollTo(target, anchor: .center)
                         do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
-                        guard pendingFocus == target, editing == nil else { return }
+                        guard pendingFocus == target else { return }
                         focus = target; resetFocus(in: formScope); pendingFocus = nil
                     }
                 }
@@ -52,6 +51,8 @@ struct TVIPTVSourceForm: View {
         .presentationBackground(Color.black)
         .defaultFocus($focus, preferred)
         .onAppear {
+            guard !initialized else { return }
+            initialized = true
             if let existing {
                 name = existing.name; kind = existing.kind; address = existing.address.absoluteString
                 username = existing.username; password = existing.password; output = existing.output; allowHTTP = existing.allowHTTP
@@ -71,7 +72,7 @@ struct TVIPTVSourceForm: View {
                  : "أدخل عنوان الخادم وبيانات اشتراك Xtream. اختر HLS لتوافق أفضل مع Apple TV.")
                 .font(.body).fixedSize(horizontal: false, vertical: true)
             Divider()
-            Label("يمكنك الكتابة باستخدام iPhone عند ظهور إشعار لوحة المفاتيح.", systemImage: "iphone")
+            Label("اختر «لوحة النظام» للكتابة من iPhone.", systemImage: "iphone")
             Label("تُحفظ بيانات الاشتراك على Apple TV في Keychain ولا تُزامَن مع حسابك.", systemImage: "lock")
         }
         .font(.callout)
@@ -125,28 +126,6 @@ struct TVIPTVSourceForm: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .buttonStyle(.bordered)
     }
-    private func editor(_ field: Field) -> some View {
-        let session = editorID
-        return TVIPTVFieldEditor(title: title(field), value: value(field), contentType: contentType(field),
-                          returnKey: field == .password || (field == .address && kind == .playlist) ? .done : .next,
-                          secure: field == .password) { text, submitted in
-            guard session == editorID, editing == field else { return }
-            switch field {
-            case .name: name = text
-            case .address: address = text
-            case .username: username = text
-            case .password: password = text
-            }
-            let target = submitted ? next(field) : field.rawValue
-            preferred = target
-            editing = nil
-            pendingFocus = target
-        }
-        .id(session)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .opacity(0.02)
-        .allowsHitTesting(false)
-    }
     private func contentType(_ field: Field) -> UITextContentType? {
         switch field {
         case .name: return nil
@@ -163,26 +142,28 @@ struct TVIPTVSourceForm: View {
         case .password: return "كلمة المرور"
         }
     }
-    private func value(_ field: Field) -> String {
-        switch field { case .name: return name; case .address: return address; case .username: return username; case .password: return password }
+    private func binding(_ field: Field) -> Binding<String> {
+        switch field {
+        case .name: return $name
+        case .address: return $address
+        case .username: return $username
+        case .password: return $password
+        }
     }
     private func next(_ field: Field) -> String {
         switch field { case .name: return "address"; case .address: return kind == .xtream ? "username" : "allowHTTP"
         case .username: return "password"; case .password: return "output" }
     }
     private func input(_ field: Field) -> some View {
-        let title = self.title(field), value = self.value(field)
-        let display = field == .password && !value.isEmpty ? "••••" : value
-        return Button { pendingFocus = nil; editorID = UUID(); editing = field } label: {
-            HStack { Text(title).layoutPriority(1); Spacer(); Text(display).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
-                .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
-        }
-        .background {
-            if editing == field { editor(field) }
+        TVKeyboardField(title: title(field), text: binding(field), contentType: contentType(field),
+                        returnKey: field == .password || (field == .address && kind == .playlist) ? .done : .next,
+                        secure: field == .password) { submitted in
+            let target = submitted ? next(field) : field.rawValue
+            preferred = target
+            pendingFocus = target
         }
         .id(field.rawValue).focused($focus, equals: field.rawValue)
         .prefersDefaultFocus(preferred == field.rawValue, in: formScope)
-        .accessibilityLabel(title).accessibilityValue(field == .password ? (value.isEmpty ? "" : "محفوظة") : display)
         .privacySensitive(field != .name).accessibilityIdentifier("tv.iptv.form." + field.rawValue)
     }
     private func connect() {

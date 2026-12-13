@@ -233,7 +233,7 @@ private struct TVAccountRows: View {
                 Button("تحققت من البريد") { Task { await cloud.checkVerification() } }
                 Button("إعادة إرسال رابط التأكيد") { Task { await cloud.resendVerification() } }
             } else if cloud.profiles.isEmpty {
-                TextField("اسم الملف الشخصي", text: $profileName)
+                TVKeyboardField(title: "اسم الملف الشخصي", text: $profileName)
                 Button("إنشاء ملف شخصي") { Task { await cloud.createFirstProfile(name: profileName) } }
             } else {
                 ForEach(cloud.profiles) { profile in
@@ -250,9 +250,8 @@ private struct TVAccountRows: View {
             }
             Button("تسجيل الخروج", role: .destructive) { Task { await cloud.signOut() } }
         } else {
-            TextField("البريد الإلكتروني", text: $email)
-                .textContentType(.emailAddress)
-            SecureField("كلمة المرور", text: $password)
+            TVKeyboardField(title: "البريد الإلكتروني", text: $email, contentType: .emailAddress)
+            TVKeyboardField(title: "كلمة المرور", text: $password, contentType: .password, secure: true)
             Button(cloud.busy ? "جارٍ تسجيل الدخول…" : "تسجيل الدخول") {
                 Task { await cloud.signIn(email: email, password: password); password = "" }
             }
@@ -303,9 +302,9 @@ private struct TVProvidersView: View {
                 Text("اضغط مصدراً لاختياره، واضغط مطوّلاً لحذفه.")
             }
             Section("إضافة مصدر") {
-                TextField("الاسم", text: $name)
-                TextField("عنوان الواجهة (HTTPS)", text: $address)
-                SecureField("رمز الوصول (اختياري)", text: $token)
+                TVKeyboardField(title: "الاسم", text: $name)
+                TVKeyboardField(title: "عنوان الواجهة (HTTPS)", text: $address, contentType: .URL)
+                TVKeyboardField(title: "رمز الوصول (اختياري)", text: $token, secure: true)
                 Button(busy ? "جارٍ الفحص…" : "فحص وإضافة") {
                     busy = true; error = nil
                     Task {

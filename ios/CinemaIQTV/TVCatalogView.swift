@@ -20,6 +20,9 @@ struct TVSearchView: View {
     private var trimmed: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     var body: some View {
         VStack(spacing: 0) {
+            TVKeyboardField(title: "اسم الفيلم أو المسلسل", text: $query, returnKey: .search)
+                .frame(maxWidth: 1150).padding(.vertical, 28)
+                .accessibilityIdentifier("tv.search.input")
             if trimmed.isEmpty {
                 ContentUnavailableView("ابحث في \(SourcePreference.source(sourceName).title)", systemImage: "magnifyingglass",
                                        description: Text("اكتب اسم الفيلم أو المسلسل."))
@@ -35,7 +38,6 @@ struct TVSearchView: View {
                     .id("\(sourceName)/\(series)/\(trimmed)")
             }
         }
-        .searchable(text: $query, prompt: "اسم الفيلم أو المسلسل")
         .background(TVTheme.ink.ignoresSafeArea())
     }
 }
