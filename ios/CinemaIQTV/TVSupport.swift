@@ -4,9 +4,9 @@ import CinemaCore
 /// Apple TV surfaces: a quiet slate gradient under artwork; Cinema iQ's orange for progress.
 enum TVTheme {
     static let ink = LinearGradient(colors: [
-        Color(red: 0.12, green: 0.14, blue: 0.18),
-        Color(white: 0.055),
-        Color(white: 0.025)
+        Color(red: 0.038, green: 0.044, blue: 0.059),
+        Color.black,
+        Color.black
     ], startPoint: .topTrailing, endPoint: .bottomLeading)
     static let panel = Color(white: 0.13)
     static let raised = Color(white: 0.2)
@@ -119,7 +119,7 @@ struct ProgressStrip: View {
                 Rectangle().fill(TVTheme.accent).frame(width: proxy.size.width * min(max(fraction, 0), 1))
             }
         }
-        .frame(height: 8)
+        .frame(height: 5)
     }
 }
 
@@ -157,6 +157,7 @@ struct ErrorState: View {
 /// Per-tab navigation paths and the selected tab, so any page can open a title or return a tab to its root.
 @MainActor final class TVRouter: ObservableObject {
     @Published var tab = TVTab.home
+    var collections: [Shelf] = []
     @Published var paths: [TVTab: [Media]] = [:]
     /// The options popup shown over the whole app (everything behind it is out of the remote's reach).
     @Published var popup: TVPopup?
@@ -192,19 +193,29 @@ struct PosterLockup: View {
     let media: Media
     var perRow: Int? = 6
     var landscape = false
+    var rank: Int?
     var body: some View {
         NavigationLink(value: media) {
-            Artwork(url: landscape ? media.backdrop : media.poster,
-                    fallback: landscape ? media.poster : media.backdrop)
-                .aspectRatio(landscape ? 16.0 / 9 : 2.0 / 3, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .hoverEffect(.highlight)
-                .modifier(RowWidth(perRow: perRow))
-            Text(media.title)
-                .font(.caption).lineLimit(1)
-                .modifier(RowWidth(perRow: perRow))
+            VStack(alignment: .leading, spacing: 13) {
+                Artwork(url: landscape ? media.backdrop : media.poster,
+                        fallback: landscape ? media.poster : media.backdrop)
+                    .aspectRatio(landscape ? 16.0 / 9 : 2.0 / 3, contentMode: .fit)
+                    .overlay(alignment: .bottomTrailing) {
+                        if let rank {
+                            LinearGradient(colors: [.clear, .black.opacity(0.87)], startPoint: .center, endPoint: .bottom)
+                            Text(String(rank)).font(.system(size: 86, weight: .black, design: .rounded))
+                                .italic().foregroundStyle(.white).shadow(radius: 8)
+                                .padding(.horizontal, 18).padding(.bottom, 5)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                Text(media.title).font(.caption.weight(.medium)).lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }.modifier(RowWidth(perRow: perRow))
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(TVPosterStyle(address: landscape ? media.backdrop : media.poster))
+        .focusEffectDisabled()
     }
 }
 
@@ -216,25 +227,25 @@ struct ContinueLockup: View {
     @EnvironmentObject private var player: PlayerPresenter
     var body: some View {
         Button { player.play(media) } label: {
-            Artwork(url: media.backdrop, fallback: media.poster)
-                .aspectRatio(16 / 9, contentMode: .fit)
-                .overlay(alignment: .bottom) {
-                    ProgressStrip(fraction: library.fraction(media))
-                        .clipShape(Capsule())
-                        .padding(.horizontal, 18).padding(.bottom, 16)
+            VStack(alignment: .leading, spacing: 12) {
+                Artwork(url: media.backdrop, fallback: media.poster)
+                    .aspectRatio(16 / 9, contentMode: .fit)
+                    .overlay(alignment: .bottom) {
+                        ProgressStrip(fraction: library.fraction(media))
+                            .clipShape(Capsule())
+                            .padding(.horizontal, 18).padding(.bottom, 16)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(media.title).font(.caption).lineLimit(1)
+                    Text(media.episode > 0 ? "الموسم \(media.season) · الحلقة \(media.episode)" : remaining)
+                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .hoverEffect(.highlight)
-                .modifier(RowWidth(perRow: perRow))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(media.title).font(.caption).lineLimit(1)
-                Text(media.episode > 0 ? "الموسم \(media.season) · الحلقة \(media.episode)" : remaining)
-                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .modifier(RowWidth(perRow: perRow))
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }.modifier(RowWidth(perRow: perRow))
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(TVPosterStyle(address: media.backdrop.isEmpty ? media.poster : media.backdrop))
+        .focusEffectDisabled()
         .contextMenu {
             Button("إزالة من تابع المشاهدة", systemImage: "xmark", role: .destructive) { library.remove(media) }
         }
@@ -283,11 +294,16 @@ struct ShowcaseBackground: View {
     let url: String
     var fallbackURL = ""
     let belowFold: Bool
+    var preview: URL?
+    var remaining: [String] = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         ZStack {
             TVTheme.ink
-            TVHeroArtwork(url: url, fallbackURL: fallbackURL)
+            TVHeroArtwork(url: url, fallbackURL: fallbackURL, remaining: remaining)
+            if let preview {
+                TVMutedPreview(url: preview).id(preview).allowsHitTesting(false).accessibilityHidden(true)
+            }
             // Physical right edge: titles are RTL even when the device's system language is English.
             LinearGradient(stops: [
                 .init(color: .black.opacity(0.82), location: 0),
@@ -295,7 +311,7 @@ struct ShowcaseBackground: View {
                 .init(color: .clear, location: 1)
             ], startPoint: UnitPoint(x: 1, y: 0.5), endPoint: UnitPoint(x: 0.12, y: 0.5))
             .environment(\.layoutDirection, .leftToRight)
-            LinearGradient(colors: [.black.opacity(0.62), .black.opacity(0.22), .clear], startPoint: .bottom, endPoint: .center)
+            LinearGradient(colors: [.black.opacity(0.87), .black.opacity(0.29), .clear], startPoint: .bottom, endPoint: .center)
             Rectangle().fill(.regularMaterial).opacity(belowFold ? 1 : 0)
             Color.black.opacity(belowFold ? 0.65 : 0)
         }
@@ -309,10 +325,23 @@ struct ShowcaseBackground: View {
 struct FactsLine: View {
     let facts: [String]
     var body: some View {
-        Text(facts.joined(separator: "  ·  "))
-            .font(.callout.weight(.medium))
-            .foregroundStyle(.white.opacity(0.85))
-            .lineLimit(1)
+        HStack(spacing: 18) {
+            ForEach(Array(facts.enumerated()), id: \.offset) { index, value in
+                if index > 0 { Circle().fill(.white.opacity(0.45)).frame(width: 5, height: 5) }
+                if value.hasPrefix("IMDb ") {
+                    Text("IMDb").font(.caption2.bold()).foregroundStyle(.black)
+                        .padding(.horizontal, 9).padding(.vertical, 3)
+                        .background(Color(red: 1, green: 0.8, blue: 0.2), in: RoundedRectangle(cornerRadius: 6))
+                    Text(String(value.dropFirst(5)))
+                } else if value.hasPrefix("★") {
+                    Image(systemName: "star.fill").font(.caption2).foregroundStyle(.yellow)
+                    Text(String(value.dropFirst(2)))
+                } else { Text(value) }
+            }
+        }
+        .font(.callout.weight(.semibold))
+        .foregroundStyle(.white.opacity(0.92))
+        .lineLimit(1).minimumScaleFactor(0.72)
     }
 }
 

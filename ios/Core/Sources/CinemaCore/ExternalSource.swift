@@ -239,6 +239,7 @@ public enum ExternalParser {
         media.isSeries = type == "series"
         media.poster = image(text(object, "poster"))
         media.backdrop = image(text(object, "backdrop"))
+        media.trailerURL = Media.preview(text(object, "trailer"))
         media.overview = String(text(object, "overview").prefix(4000))
         media.year = String(text(object, "year").prefix(4))
         media.duration = text(object, "duration")
@@ -334,6 +335,7 @@ struct DemoTransport: ExternalTransport {
         ["id": "sintel", "title": "Sintel", "enTitle": "Sintel", "type": "movie", "year": "2010", "duration": "1",
          "overview": "العرض الدعائي لفيلم Sintel من مؤسسة Blender، مرخّص بالمشاع الإبداعي (CC BY 3.0).",
          "poster": commons + "8/8f/Sintel_poster.jpg", "backdrop": commons + "8/8f/Sintel_poster.jpg", "quality": "720p",
+         "trailer": blender + "durian/trailer/sintel_trailer-720p.mp4",
          "stream": blender + "durian/trailer/sintel_trailer-720p.mp4"],
         ["id": "tears-of-steel", "title": "Tears of Steel", "enTitle": "Tears of Steel", "type": "movie", "year": "2012", "duration": "12",
          "overview": "فيلم خيال علمي قصير من مؤسسة Blender، مرخّص بالمشاع الإبداعي (CC BY 3.0).",

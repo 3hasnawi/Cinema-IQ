@@ -19,6 +19,8 @@ struct TVDetailView: View {
     @State private var omdb: OMDbInfo?
     /// TMDB: cast portraits, directors, IMDb ID, Arabic story and season dates.
     @State private var tmdb: TMDBWork?
+    @State private var brand: TVBranding?
+    @State private var similar: [Media] = []
     @State private var tmdbSeasons: [Int: TMDBSeason] = [:]
     /// OMDb's ratings and first-shown dates, by season.
     @State private var omdbSeasons: [Int: OMDbSeason] = [:]
@@ -42,7 +44,7 @@ struct TVDetailView: View {
         return PlayTarget.pick(seasons, library: library)
     }
     private var facts: [String] {
-        var values = DisplayFormat.facts(current, imdb: omdb?.imdbRating)
+        var values = DisplayFormat.facts(current, imdb: omdb?.imdbRating ?? brand?.imdbRating)
         if current.isSeries && !seasons.isEmpty { values.append(seasons.count == 1 ? "موسم واحد" : "\(seasons.count) مواسم") }
         if let rated = omdb?.rated, !rated.isEmpty, rated != "N/A" { values.append(rated) }
         return values
@@ -55,7 +57,8 @@ struct TVDetailView: View {
     /// The cast: TMDB's, with portraits; OMDb's names when TMDB has none.
     private var people: [TMDBPerson] {
         if let cast = tmdb?.cast, !cast.isEmpty { return cast }
-        return (omdb?.actors ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        let names = omdb?.actors.isEmpty == false ? omdb?.actors : brand?.cast?.joined(separator: ",")
+        return (names ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty && $0 != "N/A" }.enumerated().map { TMDBPerson(id: -1 - $0.offset, name: $0.element, photo: "") }
     }
     private var makers: (String, String) {
@@ -64,7 +67,9 @@ struct TVDetailView: View {
         return ("إخراج", omdb?.director ?? "")
     }
     private var artwork: String {
-        TVArtworkSelection.url(for: current, tmdb: tmdb, fallbackPoster: omdb?.largePoster ?? "")
+        if let wide = tmdb?.backdrop, !wide.isEmpty { return wide }
+        if let wide = brand?.wide, !wide.isEmpty { return wide }
+        return TVArtworkSelection.url(for: current, tmdb: tmdb, fallbackPoster: omdb?.largePoster ?? "")
     }
     private var seriesContext: Media? { current.isSeries || current.episode > 0 ? current : nil }
 
@@ -81,6 +86,11 @@ struct TVDetailView: View {
                             }
                         if !seasons.isEmpty { episodesSection }
                         if !people.isEmpty { castSection }
+                        if !similar.isEmpty {
+                            TVShelf(title: "أعمال مشابهة") {
+                                ForEach(similar) { PosterLockup(media: $0) }
+                            }
+                        }
                     }
                     .padding(.bottom, 80)
                 }
@@ -96,7 +106,23 @@ struct TVDetailView: View {
                 focus = .story
             }
         }) { storyPage.environment(\.layoutDirection, .rightToLeft) }
+        .task {
+            let source = try? ContentSource.owner(of: initial.id)
+            let rows = router.collections.filter { row in
+                guard let first = row.items.first else { return false }
+                return (try? ContentSource.owner(of: first.id)) == source
+            }
+            similar = TVSelection.similar(to: initial, in: rows)
+            if rows.isEmpty, let source, let home = try? await SourceClient().home(source), !Task.isCancelled {
+                similar = TVSelection.similar(to: initial, in: home)
+            }
+        }
         .task { await load() }
+        .task(id: initial.id) {
+            guard let match = await IMDbHeroPoster.lookup(initial), !Task.isCancelled, brand == nil else { return }
+            let value = await TVBranding.fetch(id: match.id, series: initial.isSeries || initial.episode > 0)
+            if brand == nil, !Task.isCancelled { brand = value }
+        }
         .onChange(of: current.id) { _, _ in
             trailerTask?.cancel(); trailerTask = nil; trailerID = nil; trailerLoading = false
         }
@@ -119,12 +145,9 @@ struct TVDetailView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 24) {
-            Text(current.title)
-                .font(.system(size: 76, weight: .bold))
-                .lineLimit(2).minimumScaleFactor(0.7)
-                .frame(maxWidth: 1250, alignment: .leading)
-                .accessibilityIdentifier("tv.detail.title")
             Spacer(minLength: 0)
+            TVTitleMark(title: current.title, logo: brand?.mark ?? "")
+                .accessibilityIdentifier("tv.detail.title")
             if let error { Text(error).font(.callout).foregroundStyle(.red) }
             FactsLine(facts: facts)
             if !story.isEmpty {
@@ -380,6 +403,10 @@ struct TVDetailView: View {
             guard !Task.isCancelled, current.id == detail.id else { return }
             if omdb == nil { omdb = foundOMDb }
             if tmdb == nil { tmdb = foundTMDB }
+            if let id = [foundTMDB?.imdbID, foundOMDb?.imdbID].compactMap({ $0 }).first(where: { !$0.isEmpty }),
+               brand?.imdb_id != id {
+                if let value = await TVBranding.fetch(id: id, series: detail.isSeries || detail.episode > 0), !Task.isCancelled { brand = value }
+            }
         } catch is CancellationError {
         } catch {
             self.error = error.localizedDescription

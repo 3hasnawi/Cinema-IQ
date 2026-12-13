@@ -7,6 +7,7 @@ import ImageIO
 struct TVHeroArtwork: View {
     let url: String
     var fallbackURL = ""
+    var remaining: [String] = []
     var body: some View {
         GeometryReader { geometry in
             ZStack {
@@ -25,7 +26,7 @@ struct TVHeroArtwork: View {
         .allowsHitTesting(false).accessibilityHidden(true)
     }
     private func remote(size: CGSize) -> some View {
-        TVRemoteImage(url: url, fallback: fallbackURL, pixels: 1920) { image in
+        TVRemoteImage(url: url, fallback: fallbackURL, pixels: 1920, remaining: remaining, keepLast: true) { image in
             fitted(image, size: size)
         }
     }
@@ -77,6 +78,8 @@ struct TVRemoteImage<Content: View>: View {
     let url: String
     var fallback = ""
     var pixels = 760
+    var remaining: [String] = []
+    var keepLast = false
     @ViewBuilder var content: (Image) -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var loaded: UIImage?
@@ -84,12 +87,12 @@ struct TVRemoteImage<Content: View>: View {
     var body: some View {
         ZStack {
             Color.clear
-            if let loaded, loadedURL == url || loadedURL == fallback {
+            if let loaded, (keepLast && !url.isEmpty) || ([url, fallback] + remaining).contains(loadedURL) {
                 content(Image(uiImage: loaded)).id(loadedURL).transition(.opacity)
             }
         }
-        .task(id: [url, fallback]) {
-            for address in [url, fallback] where !address.isEmpty {
+        .task(id: [url, fallback] + remaining) {
+            for address in [url, fallback] + remaining where !address.isEmpty {
                 if let result = await TVImageStore.shared.fetch(address, pixels: pixels) {
                     guard !Task.isCancelled else { return }
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
@@ -100,6 +103,126 @@ struct TVRemoteImage<Content: View>: View {
                 }
                 if Task.isCancelled { return }
             }
+            if !Task.isCancelled { loaded = nil; loadedURL = "" }
         }
+    }
+}
+
+import CinemaCore
+import AVFoundation
+
+/// The identifier must match before a third-party asset can replace provider artwork.
+struct TVBranding: Decodable, Sendable {
+    let imdb_id: String?
+    let background: String?
+    let logo: String?
+    let imdbRating: String?
+    let cast: [String]?
+
+    private struct Response: Decodable { let meta: TVBranding }
+
+    static func fetch(id: String, series: Bool) async -> TVBranding? {
+        guard id.range(of: "^tt[0-9]{7,10}$", options: .regularExpression) != nil,
+              let url = URL(string: "https://v3-cinemeta.strem.io/meta/\(series ? "series" : "movie")/\(id).json") else { return nil }
+        let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 5)
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let value = try? JSONDecoder().decode(Response.self, from: data).meta,
+              value.imdb_id == id else { return nil }
+        return value
+    }
+    var wide: String { background?.hasPrefix("https://") == true ? background ?? "" : "" }
+    var mark: String { logo?.hasPrefix("https://") == true ? logo ?? "" : "" }
+}
+
+/// Fall back to a typeset title while downloading a transparent wordmark.
+struct TVTitleMark: View {
+    let title: String
+    let logo: String
+    @State private var image: UIImage?
+    @State private var address = ""
+    var body: some View {
+        Group {
+            if let image, address == logo {
+                Image(uiImage: image).resizable().scaledToFit()
+                    .frame(maxWidth: 630, maxHeight: 182, alignment: .bottomLeading)
+                    .accessibilityLabel(title)
+            } else {
+                Text(title).font(.system(size: 82, weight: .heavy))
+                    .lineLimit(2).minimumScaleFactor(0.62).multilineTextAlignment(.leading)
+                    .frame(maxWidth: 940, alignment: .leading)
+            }
+        }
+        .shadow(color: .black.opacity(0.65), radius: 18, y: 5)
+        .task(id: logo) {
+            guard !logo.isEmpty, let result = await TVImageStore.shared.fetch(logo, pixels: 1000),
+                  !Task.isCancelled else { return }
+            image = result
+            address = logo
+        }
+    }
+}
+
+private final class TVPreviewSurface: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+    var video: AVPlayerLayer { layer as! AVPlayerLayer }
+}
+
+struct TVMutedPreview: UIViewRepresentable {
+    let url: URL
+    func makeUIView(context: Context) -> UIView {
+        let view = TVPreviewSurface()
+        let player = AVPlayer(url: url)
+        player.isMuted = true
+        player.preventsDisplaySleepDuringVideoPlayback = false
+        view.video.videoGravity = .resizeAspect
+        view.video.player = player
+        player.play()
+        return view
+    }
+    func updateUIView(_ view: UIView, context: Context) {}
+    static func dismantleUIView(_ view: UIView, coordinator: ()) {
+        guard let layer = view.layer as? AVPlayerLayer else { return }
+        layer.player?.pause()
+        layer.player = nil
+    }
+}
+
+private extension TVImageStore {
+    /// Sample the decoded thumbnail already in the cache, without another network request.
+    func tint(for address: String, pixels: Int = 760) -> Color? {
+        guard let image = cache.object(forKey: "\(pixels):\(address)" as NSString)?.cgImage else { return nil }
+        var rgb = [UInt8](repeating: 0, count: 4)
+        return rgb.withUnsafeMutableBytes { buffer -> Color? in
+            guard let ctx = CGContext(data: buffer.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                                      bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            ctx.interpolationQuality = .high
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            let gain = 0.94 / Double(max(32, buffer[0], buffer[1], buffer[2]))
+            return Color(red: Double(buffer[0]) * gain, green: Double(buffer[1]) * gain, blue: Double(buffer[2]) * gain)
+        }
+    }
+}
+
+struct TVPosterStyle: ButtonStyle {
+    let address: String
+    @Environment(\.isFocused) private var focused
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var tint = Color.white
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(.white.opacity(focused ? 1 : 0.88))
+            .shadow(color: focused ? tint.opacity(0.67) : .clear, radius: 24, y: 8)
+            .rotation3DEffect(.degrees(focused && !reduced ? 2.8 : 0), axis: (x: 1, y: -0.5, z: 0))
+            .scaleEffect(reduced ? 1 : (configuration.isPressed ? 0.98 : (focused ? 1.08 : 1)))
+            .brightness(focused ? 0.065 : 0)
+            .animation(reduced ? nil : .smooth(duration: 0.22), value: focused)
+            .task(id: focused ? address : "") {
+                guard focused else { return }
+                for _ in 0..<4 {
+                    if let color = await TVImageStore.shared.tint(for: address) { tint = color; return }
+                    do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                }
+            }
     }
 }
