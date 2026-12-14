@@ -493,9 +493,8 @@ class PlayerSmokeInstrumentation : Instrumentation() {
             cards.forEach { vm.library.toggle(it) }
             activity.setContent { CinemaApp(vm, television = true) }
         }
-        waitFor("Startup focuses full-screen featured card") { titles.any { focusedText().contains(it) } }
-        check(!visibleText().contains("شاهد الآن")) { "Old hero action still visible" }
-        record("Hero has no Watch now action")
+        waitFor("Startup focuses the hero") { titles.any { focusedText().contains(it) } }
+        check(visibleText().contains("مشاهدة")) { "Missing hero play action" }
         waitFor("Featured artwork is decoded and laid out") {
             var visible = false
             runOnMainSync { visible = nodes().any { it.config.getOrNull(SemanticsProperties.TestTag) == "tv.hero.artwork" && it.boundsInRoot.width > 100 } }
@@ -503,15 +502,17 @@ class PlayerSmokeInstrumentation : Instrumentation() {
         }
         screenshot("01-home-fullscreen")
         val hero = focusedText()
-        key(KeyEvent.KEYCODE_DPAD_LEFT)
-        waitFor("Left changes featured title") { titles.any { focusedText().contains(it) } && focusedText() != hero }
+        val firstTitle = titles.single { hero.contains(it) }
+        repeat(3) { key(KeyEvent.KEYCODE_DPAD_LEFT) }
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        waitFor("Next changes featured title") { titles.any { focusedText().contains(it) } && !focusedText().contains(firstTitle) }
         screenshot("02-home-next-feature")
         val secondCard = focusedText()
         val secondTitle = titles.single { secondCard.contains(it) }
-        // Return to the first item, then select the second again and press OK without waiting for its art.
-        key(KeyEvent.KEYCODE_DPAD_RIGHT)
-        repeat(3) { sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT) }
-        repeat(2) { sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT) }
+        // Move backwards from Play, advance again, then open Info before the new artwork finishes.
+        repeat(4) { sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT) }
+        repeat(4) { sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT) }
+        sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
         sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
         waitFor("Rapid navigation and OK open the final selection") { vm.selected?.title == secondTitle }
         screenshot("03-details")

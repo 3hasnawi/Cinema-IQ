@@ -5,7 +5,9 @@ import android.util.Log
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
+import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
+import androidx.media3.ui.SubtitleView
 import com.cinemaplus.rebuilt.data.SubtitleDiagnostic
 import java.io.IOException
 import com.cinemaplus.rebuilt.R
@@ -43,6 +45,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -63,6 +67,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.*
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.ui.PlayerView
 import com.cinemaplus.rebuilt.CinemaViewModel
 import com.cinemaplus.rebuilt.data.Film
@@ -86,7 +94,12 @@ fun PlayerScreen(vm: CinemaViewModel) {
     val film = vm.playing ?: return
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
-    val player = remember { ExoPlayer.Builder(context).build() }
+    val loadPolicy = remember { TvStreamLoadPolicy() }
+    val player = remember {
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(context).setLoadErrorHandlingPolicy(loadPolicy))
+            .build()
+    }
     PlaybackScreenAwake(player)
     val keyRouter = remember { TvRemoteKeyRouter() }
     val rootFocus = remember { FocusRequester() }
@@ -103,8 +116,10 @@ fun PlayerScreen(vm: CinemaViewModel) {
     var speed by remember { mutableFloatStateOf(1f) }
     var countdown by remember(film.id) { mutableStateOf<Int?>(null) }
     val qualityFocus = remember { FocusRequester() }
-    var streamIndex by remember(film.id, vm.streams) { mutableIntStateOf(
-        vm.streams.indexOfFirst { it.resolution.removeSuffix("p") == vm.quality.removeSuffix("p") }.coerceAtLeast(0)) }
+    val choice = remember(film.id, vm.streams) { TvStreamChoice(vm.streams) }
+    var streamIndex by remember(choice) { mutableIntStateOf(choice.start(vm.quality)) }
+    var automatic by remember(choice) { mutableStateOf(vm.quality == "تلقائي" ||
+        vm.streams.none { it.resolution.removeSuffix("p") == vm.quality.removeSuffix("p") }) }
     var controlsVisible by remember(film.id) { mutableStateOf(true) }
     var lastInteraction by remember { mutableLongStateOf(SystemClock.uptimeMillis()) }
     var panel by remember(film.id) { mutableStateOf<PlayerPanel?>(null) }
@@ -119,7 +134,8 @@ fun PlayerScreen(vm: CinemaViewModel) {
     var bufferedPosition by remember { mutableLongStateOf(0L) }
     var resumeAfterLifecyclePause by remember { mutableStateOf(false) }
     var seekKey by remember(film.id) { mutableIntStateOf(0) }
-    var playerError by remember(film.id, streamIndex) { mutableStateOf<String?>(null) }
+    var playerError by remember(choice) { mutableStateOf<String?>(null) }
+    var captions by remember(film.id) { mutableStateOf<List<Cue>>(emptyList()) }
     var tracks by remember { mutableStateOf(Tracks.EMPTY) }
     val isSeries = film.episode > 0 || film.series || vm.selected?.series == true
     val next = vm.nextEpisode()
@@ -186,11 +202,11 @@ fun PlayerScreen(vm: CinemaViewModel) {
             panel != null -> closePanel()
             episodesShown -> { episodesShown = false; reveal(); runCatching { playFocus.requestFocus() } }
             seekKey != 0 -> { seekKey = 0; if (!ended) player.play(); reveal() }
-            controlsVisible -> controlsVisible = false
+            controlsVisible && playerError == null && vm.playbackError == null -> controlsVisible = false
             else -> { saveProgress(); vm.stop() }
         }
     }
-    DisposableEffect(player, owner, film.id) {
+    DisposableEffect(player, owner, film.id, choice) {
         val diagnose = !film.id.startsWith("vodu:") && !com.cinemaplus.rebuilt.data.DawwirliMapper.owns(film.id) && !film.id.startsWith("demo-")
         fun trace(message: String) {
             if (diagnose) Log.i("CinemaSubtitle", "media=${film.id} $message")
@@ -244,13 +260,41 @@ fun PlayerScreen(vm: CinemaViewModel) {
                 }
             }
             override fun onCues(cueGroup: CueGroup) {
+                if (player.currentMediaItem?.mediaId == film.id || cueGroup.cues.isEmpty()) {
+                    captions = cueGroup.cues.map(::tvSubtitleCue)
+                }
                 trace("cues=${cueGroup.cues.size} atMs=${player.currentPosition}")
             }
             override fun onPlayerError(error: PlaybackException) {
                 trace("playerError=${error.errorCodeName} cause=${error.cause?.javaClass?.simpleName.orEmpty()}")
+                val item = player.currentMediaItem ?: return
+                if (vm.playing?.id != film.id || item.mediaId != film.id ||
+                    item.localConfiguration?.uri?.toString() != vm.streams.getOrNull(streamIndex)?.url) return
                 seekKey = 0
-                playerError = "تعذّر تشغيل الفيديو. تحقق من الشبكة المحلية أو جرّب جودة أخرى."
+                val offline = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+                val nextIndex = if (offline) null else choice.next(streamIndex)
                 controlsVisible = true
+                if (nextIndex != null) {
+                    automatic = true
+                    streamIndex = nextIndex
+                    notice = "تبديل الجودة تلقائياً إلى " + vm.streams[nextIndex].resolution
+                    interact()
+                } else {
+                    notice = null
+                    if (error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
+                        error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES) {
+                        vm.hideUnavailableHighlight(film.id)
+                    }
+                    playerError = when {
+                        offline -> "تعذّر الاتصال بالمصدر. تحقّق من الشبكة وأعد المحاولة."
+                        error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> {
+                            "البث غير متاح من المصدر حالياً بأي جودة. حاول لاحقاً."
+                        }
+                        else -> "تعذّر تشغيل الجودات المتاحة. حاول مجدداً لاحقاً."
+                    }
+                }
             }
         }
         val lifecycle = LifecycleEventObserver { _, event ->
@@ -288,6 +332,7 @@ fun PlayerScreen(vm: CinemaViewModel) {
                 .setSelectionFlags(if(index == preferred) C.SELECTION_FLAG_DEFAULT else 0).build()
         }
         val item = MediaItem.Builder().setMediaId(film.id).setUri(stream.url).setSubtitleConfigurations(subtitles).build()
+        loadPolicy.hasAlternatives = vm.streams.size > 1
         player.setMediaItem(item, resume); player.prepare()
         val foreground = owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
         player.playWhenReady = resumePlaying && foreground
@@ -424,24 +469,18 @@ fun PlayerScreen(vm: CinemaViewModel) {
             .inflate(R.layout.cinema_player_surface, null, false) as PlayerView).apply {
             this.player = player
             // TextureView keeps transformed Compose controls in the same composition on older TVs.
-            // Compose owns all input and visibility; Media3 still renders video and subtitles.
+            // Render text through one independent Media3 layer so PlayerView cannot
+            // restore the embedded line position on the next cue or track change.
+            subtitleView?.visibility = android.view.View.GONE
             useController = false; isFocusable = false; isFocusableInTouchMode = false
             descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
             setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
-        } }, update = { view ->
-            view.subtitleView?.apply {
-                setApplyEmbeddedStyles(false)
-                setApplyEmbeddedFontSizes(false)
-                setFixedTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, vm.subtitleSize)
-                setBottomPaddingFraction(vm.subtitleHeight)
-                setStyle(androidx.media3.ui.CaptionStyleCompat(android.graphics.Color.WHITE,
-                    android.graphics.Color.argb((vm.subtitleBackground * 255).toInt(), 0, 0, 0),
-                    android.graphics.Color.TRANSPARENT, androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_OUTLINE,
-                    android.graphics.Color.BLACK, null))
-            }
-        }, modifier = Modifier.fillMaxSize())
+        } }, modifier = Modifier.fillMaxSize())
 
-        AnimatedVisibility(controlsVisible, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) {
+        val editingStyle = panel == PlayerPanel.SubtitleStyle
+        val bottom = tvSubtitleBottom(vm.subtitleHeight, controlsVisible && !editingStyle, episodesShown)
+        AnimatedVisibility(controlsVisible, enter = fadeIn(tween(200)), exit = fadeOut(tween(200)),
+            modifier = Modifier.graphicsLayer { alpha = if (editingStyle) 0f else 1f }) {
             Box(Modifier.fillMaxSize().drawBehind {
                 // Extend the lower scrim on pause so the synopsis remains readable over the video.
                 val top = size.height * 260f / 1080f
@@ -452,15 +491,27 @@ fun PlayerScreen(vm: CinemaViewModel) {
                     topLeft = Offset(0f, bottom), size = Size(size.width, size.height - bottom))
             }) {
                 // Keep the work name at the upper right; episode facts belong above the timeline.
-                val work = vm.selected?.takeIf { it.series && isSeries } ?: film
-                Label(mediaTitle(work), 31, Color.White, true,
-                    modifier = Modifier.align(AbsoluteAlignment.TopRight)
-                        .absolutePadding(right = 96.mx, top = 54.mx).widthIn(max = 900.mx), lines = 2)
-                if (!playing && !buffering && !ended && playerError == null && duration > 0 &&
-                    seekKey == 0 && panel == null && !episodesShown) {
+                val work = vm.selected?.takeIf { it.series && isSeries &&
+                    (film.seriesId.isBlank() || film.seriesId == it.id) } ?: film
+                val paused = !playing && !player.playWhenReady && !buffering && !ended &&
+                    playerError == null && duration > 0 && seekKey == 0 && panel == null && !episodesShown
+                val logo = if (paused) rememberTvArt(vm, work).logo else ""
+                val title = mediaTitle(work)
+                Box(Modifier.align(AbsoluteAlignment.TopRight).absolutePadding(right = 96.mx, top = 54.mx),
+                    contentAlignment = AbsoluteAlignment.TopRight) {
+                    var ready by remember(work.id, logo) { mutableStateOf(false) }
+                    if (!ready) Label(title, 31, Color.White, true, modifier = Modifier.widthIn(max = 900.mx), lines = 2)
+                    if (logo.isNotBlank()) key(work.id, logo) {
+                        AsyncImage(logo, title, Modifier.size(440.mx, 148.mx),
+                            alignment = AbsoluteAlignment.TopRight, contentScale = ContentScale.Fit,
+                            onSuccess = { ready = true }, onError = { ready = false })
+                    }
+                }
+                if (paused) CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                     TvPausedInfo(vm, film, duration,
                         Modifier.align(AbsoluteAlignment.BottomRight)
-                            .absolutePadding(right = 96.mx, bottom = 292.mx)
+                            .absolutePadding(right = 96.mx, bottom = if (captions.isEmpty()) 292.mx
+                                else (bottom * 1080 + 40).roundToInt().mx + with(LocalDensity.current) { (vm.subtitleSize * 2.8f).sp.toDp() })
                             .widthIn(max = 860.mx))
                 }
                 PlayerControl("إغلاق", "×", modifier = Modifier.focusRequester(backFocus).focusProperties { down = seekFocus },
@@ -529,6 +580,7 @@ fun PlayerScreen(vm: CinemaViewModel) {
                 }
             }
         }
+        TvPlayerCaptions(captions, bottom, vm.subtitleSize, vm.subtitleBackground, editingStyle)
         if(promptShown && panel == null && !episodesShown && seekKey == 0) {
             // Skip-intro / next-episode prompt above the controls on the end side (left in RTL).
             // Right above the timeline on the end side; it takes focus when it appears (see the prompt effect).
@@ -546,10 +598,10 @@ fun PlayerScreen(vm: CinemaViewModel) {
         }
         if(buffering || vm.playbackBusy) CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
         val error = vm.playbackError ?: playerError
-        if(error != null && controlsVisible) Column(Modifier.align(Alignment.Center).widthIn(max = 1140.mx)
+        if(error != null && controlsVisible && panel == null) Column(Modifier.align(Alignment.Center).widthIn(max = 1140.mx)
             .background(GlassStrong, RoundedCornerShape(24.mx)).padding(horizontal = 48.mx, vertical = 40.mx), verticalArrangement = Arrangement.spacedBy(24.mx)) {
             Label(error, 15, Color.White, lines = 3)
-            if(playerError != null) Action("أعد المحاولة") { playerError = null; reveal(); player.prepare(); player.play() }
+            if(playerError != null) Action("أعد المحاولة") { choice.reset(); playerError = null; reveal(); player.prepare(); player.play() }
             else if(vm.playbackError != null) Action("أعد المحاولة") { vm.play(film) }
         }
     }
@@ -558,19 +610,34 @@ fun PlayerScreen(vm: CinemaViewModel) {
             PlayerPanel.Quality -> "الجودة والسرعة"; PlayerPanel.Subtitles -> "الترجمة"; PlayerPanel.Audio -> "الصوت"; PlayerPanel.SubtitleStyle -> "مظهر الترجمة"
         },
             anchor = panelAnchor,
-            width = when(shown) { PlayerPanel.Quality -> 300.mx; PlayerPanel.Subtitles, PlayerPanel.Audio -> 360.mx; PlayerPanel.SubtitleStyle -> 420.mx },
+            width = 424.mx,
             onDismiss = ::closePanel,
             onMediaToggle = { interact(); togglePlayback() }) { firstFocus ->
             when(shown) {
                 PlayerPanel.Quality -> {
-                    vm.streams.forEachIndexed { index, stream ->
-                        PlayerOption(stream.resolution, selected = index == streamIndex,
-                            modifier = if(index == 0) Modifier.focusRequester(firstFocus) else Modifier) {
-                            saveProgress(); vm.chooseQuality(stream.resolution); streamIndex = index; closePanel()
+                    fun selectQuality(index: Int, preference: String) {
+                        saveProgress()
+                        choice.reset()
+                        automatic = preference == "تلقائي"
+                        vm.chooseQuality(preference)
+                        val retry = playerError != null && index == streamIndex
+                        playerError = null
+                        streamIndex = index
+                        if (retry) { player.prepare(); player.play() }
+                        closePanel()
+                    }
+                    if (vm.streams.isNotEmpty()) {
+                        PlayerOption("تلقائي", automatic, Modifier.focusRequester(firstFocus)) {
+                            selectQuality(choice.start("تلقائي"), "تلقائي")
                         }
                     }
-                    // Cycles and stays open so the change is felt immediately.
-                    PlayerOption("السرعة: ${PlaybackSpeed.label(speed)}", false,
+                    vm.streams.forEachIndexed { index, stream ->
+                        if (stream.resolution != "تلقائي") PlayerOption(stream.resolution, !automatic && index == streamIndex) {
+                            selectQuality(index, stream.resolution)
+                        }
+                    }
+                    Box(Modifier.fillMaxWidth().padding(vertical = 6.mx).height(1.dp).background(Brand.GlassStroke))
+                    PlayerOption("السرعة  ${PlaybackSpeed.label(speed)}", false,
                         if(vm.streams.isEmpty()) Modifier.focusRequester(firstFocus) else Modifier) {
                         interact(); speed = PlaybackSpeed.next(speed)
                     }
@@ -593,16 +660,8 @@ fun PlayerScreen(vm: CinemaViewModel) {
                     PlayerOption("إعادة الضبط الافتراضي", false) {
                         interact(); vm.chooseSubtitleSize(22f); vm.chooseSubtitleBackground(.5f); vm.chooseSubtitleHeight(.08f)
                     }
-                    Box(Modifier.fillMaxWidth().padding(top = 10.mx).background(Brand.Raised, RoundedCornerShape(18.mx))
-                        .padding(vertical = 20.mx), contentAlignment = Alignment.Center) {
-                        // The sample keeps the real subtitle size: this screen runs under the TV text scale.
-                        androidx.compose.material3.Text("هذا نص تجريبي للترجمة", color = Color.White, fontFamily = Cairo,
-                            fontSize = (vm.subtitleSize / TvMetrics.TextScale).sp, maxLines = 1,
-                            modifier = Modifier.background(Color.Black.copy(alpha = vm.subtitleBackground)).padding(horizontal = 16.mx, vertical = 4.mx))
-                    }
                 }
                 PlayerPanel.Subtitles -> {
-                    Label("الترجمة", 10, Brand.TextMuted, true, modifier = Modifier.padding(start = 20.mx, top = 4.mx))
                     PlayerOption("إيقاف الترجمة", selected = player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT),
                         modifier = Modifier.focusRequester(firstFocus)) {
                         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
@@ -625,7 +684,8 @@ fun PlayerScreen(vm: CinemaViewModel) {
                     if(textGroups.isEmpty()) Label("لا توجد مسارات ترجمة متاحة في هذا الفيديو.", 11, Brand.TextMuted, modifier = Modifier.padding(horizontal = 12.mx))
                 }
                 PlayerPanel.Audio -> {
-                    PlayerOption("تلقائي", player.trackSelectionParameters.overrides.values.none { it.type == C.TRACK_TYPE_AUDIO },
+                    val autoAudio = player.trackSelectionParameters.overrides.values.none { it.type == C.TRACK_TYPE_AUDIO }
+                    PlayerOption("تلقائي", autoAudio,
                         Modifier.focusRequester(firstFocus)) {
                         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                             .clearOverridesOfType(C.TRACK_TYPE_AUDIO).setPreferredAudioLanguage(null)
@@ -637,7 +697,7 @@ fun PlayerScreen(vm: CinemaViewModel) {
                     audioGroups.forEach { group -> repeat(group.length) { index ->
                         if(group.isTrackSupported(index)) {
                             audioIndex++
-                            PlayerOption(trackLabel(group.getTrackFormat(index), "صوت $audioIndex"), group.isTrackSelected(index)) {
+                            PlayerOption(trackLabel(group.getTrackFormat(index), "صوت $audioIndex"), !autoAudio && group.isTrackSelected(index)) {
                                 player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                                     .clearOverridesOfType(C.TRACK_TYPE_AUDIO).setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
                                     .setPreferredAudioLanguage(group.getTrackFormat(index).language)
@@ -885,14 +945,14 @@ internal fun formatPlayerTime(value: Long): String {
 @Composable
 private fun PlayerOption(text: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    Row(modifier.fillMaxWidth().clip(RoundedCornerShape(18.mx))
-        .background(if(focused) Color.White else Color.Transparent)
+    Row(modifier.fillMaxWidth().height(61.mx).clip(RoundedCornerShape(16.mx))
+        .background(if (focused) Color.White else if (selected) Brand.Accent.copy(alpha = .12f) else Color.Transparent)
         .onFocusChanged { focused = it.isFocused }
         .clickable(remember { MutableInteractionSource() }, null, onClick = onClick)
         .padding(horizontal = 20.mx, vertical = 10.mx),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.mx)) {
-        Label(text, 12, if(focused) Brand.OnPrimary else Color.White, selected, lines = 1, modifier = Modifier.weight(1f))
-        if(selected) Label("✓", 12, if(focused) Brand.OnPrimary else Brand.Accent, true)
+        Label(text, 14, if(focused) Brand.OnPrimary else Color.White, selected, lines = 1, modifier = Modifier.weight(1f))
+        if(selected) Label("✓", 15, if(focused) Brand.OnPrimary else Brand.Accent, true)
     }
 }
 
@@ -910,30 +970,30 @@ private fun PlayerOptionsDialog(
     // The panel lines up with the edge of its button that faces the screen edge, so it reads as part of the button.
     val panelStart = panelX(anchor, widthPx, windowWidth, margin)
     val originX = if(anchor == IntRect.Zero) .5f else ((anchor.center.x - panelStart).toFloat() / widthPx).coerceIn(0f, 1f)
-    val gap = with(density) { 18.mx.roundToPx() }
+    val gap = with(density) { 98.mx.roundToPx() }
     val shape = RoundedCornerShape(28.mx)
     LaunchedEffect(Unit) { entered = true }
-    Popup(popupPositionProvider = remember(anchor, widthPx, gap, margin) { AboveAnchor(anchor, widthPx, gap, margin) },
+    Popup(popupPositionProvider = remember(anchor, widthPx, gap, margin) { AboveAnchor(anchor, gap, margin) },
         onDismissRequest = onDismiss, properties = PopupProperties(focusable = true)) {
-        // Grows out of the button like a drop: from its bottom edge upwards, sized to its content.
+        // Keep popup bounds fixed so focus and scroll do not fight a resizing window.
         AnimatedVisibility(entered,
-            enter = fadeIn(tween(140)) + scaleIn(tween(240, easing = FastOutSlowInEasing), initialScale = .3f,
-                transformOrigin = TransformOrigin(originX, 1f)) +
-                expandVertically(tween(240, easing = FastOutSlowInEasing), expandFrom = Alignment.Bottom),
+            enter = fadeIn(tween(140)) + scaleIn(tween(155, easing = FastOutSlowInEasing), initialScale = .96f,
+                transformOrigin = TransformOrigin(originX, 1f)),
             exit = fadeOut(tween(100))) {
-            Column(Modifier.width(width).heightIn(max = 560.mx)
-                .background(Brand.Surface.copy(alpha = .94f), shape).border(1.dp, Brand.GlassStroke, shape)
-                .padding(10.mx).onPreviewKeyEvent { event ->
+            Column(Modifier.width(width).heightIn(max = 536.mx)
+                .background(Color(0xF51B202A), shape).border(1.dp, Brand.GlassStroke, shape)
+                .padding(14.mx).onPreviewKeyEvent { event ->
                     if(event.nativeKeyEvent.keyCode == AndroidKeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
                         if(event.nativeKeyEvent.action == AndroidKeyEvent.ACTION_DOWN && event.nativeKeyEvent.repeatCount == 0) onMediaToggle()
                         true
                     } else false
                 }.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Label(title, 10, Brand.TextTertiary, true, lines = 1, modifier = Modifier.padding(start = 20.mx, top = 6.mx, bottom = 4.mx))
+                Label(title, 14, Brand.TextSecondary, true, lines = 1, modifier = Modifier.padding(start = 20.mx, top = 10.mx, bottom = 12.mx))
                 content(firstFocus)
+                LaunchedEffect(Unit) { awaitTvFocus { firstFocus } }
             }
         }
-        LaunchedEffect(Unit) { delay(260); runCatching { firstFocus.requestFocus() } }
+
     }
 }
 
@@ -944,13 +1004,59 @@ private fun panelX(anchor: IntRect, widthPx: Int, windowWidth: Int, margin: Int)
 }
 
 /** Places a panel directly above the button that opened it, lined up with it and kept inside the window. */
-private class AboveAnchor(private val anchor: IntRect, private val widthPx: Int, private val gap: Int, private val margin: Int) :
+private class AboveAnchor(private val anchor: IntRect, private val gap: Int, private val margin: Int) :
     PopupPositionProvider {
     override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection,
         popupContentSize: IntSize): IntOffset {
         val a = if(anchor == IntRect.Zero) anchorBounds else anchor
-        val x = panelX(a, widthPx, windowSize.width, margin)
+        val x = panelX(a, popupContentSize.width, windowSize.width, margin)
         val y = (a.top - popupContentSize.height - gap).coerceAtLeast(margin)
         return IntOffset(x, y)
     }
+}
+
+/** Move to the next file promptly on a rejected initial request. Preserve segment and network retries. */
+@UnstableApi
+private class TvStreamLoadPolicy : DefaultLoadErrorHandlingPolicy() {
+    @Volatile var hasAlternatives = false
+
+    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+        val status = (loadErrorInfo.exception as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+        if (hasAlternatives && loadErrorInfo.mediaLoadData.dataType == C.DATA_TYPE_MEDIA &&
+            loadErrorInfo.mediaLoadData.trackType != C.TRACK_TYPE_TEXT &&
+            loadErrorInfo.loadEventInfo.dataSpec.position == 0L &&
+            loadErrorInfo.mediaLoadData.trackType == C.TRACK_TYPE_UNKNOWN &&
+            (status == 404 || status == 410 || status == 503)) return C.TIME_UNSET
+        return super.getRetryDelayMsFor(loadErrorInfo)
+    }
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+private fun BoxScope.TvPlayerCaptions(
+    captions: List<Cue>, bottom: Float, sizeSp: Float, background: Float, editing: Boolean
+) {
+    val sample = remember { listOf(Cue.Builder().setText("هذا نص تجريبي للترجمة").build()) }
+    val lines = if (editing && captions.isEmpty()) sample else captions
+    // Leave the left-hand style panel clear. Preview the actual resting height.
+    AndroidView(
+        factory = { context ->
+            SubtitleView(context).apply {
+                setApplyEmbeddedStyles(false)
+                setApplyEmbeddedFontSizes(false)
+                isFocusable = false
+            }
+        },
+        modifier = Modifier.align(AbsoluteAlignment.CenterRight).fillMaxHeight()
+            .fillMaxWidth(if (editing) .57f else 1f),
+        update = { view ->
+            view.setFixedTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, sizeSp)
+            view.setBottomPaddingFraction(bottom)
+            view.setStyle(androidx.media3.ui.CaptionStyleCompat(android.graphics.Color.WHITE,
+                android.graphics.Color.argb((background * 255).toInt(), 0, 0, 0),
+                android.graphics.Color.TRANSPARENT, androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                android.graphics.Color.BLACK, null))
+            view.setCues(lines)
+        }
+    )
 }

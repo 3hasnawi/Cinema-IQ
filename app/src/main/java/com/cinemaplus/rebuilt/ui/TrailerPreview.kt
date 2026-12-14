@@ -255,6 +255,16 @@ fun TrailerPreview(videoId: String, modifier: Modifier = Modifier, muted: Boolea
             android.view.View(context)
         }
     }, modifier = modifier, onRelease = { view ->
-        (view as? WebView)?.apply { stopLoading(); loadUrl("about:blank"); destroy() }
+        (view as? WebView)?.apply {
+            // Stop media and detach callbacks immediately. Destroy the detached renderer
+            // on the UI thread after the page transition, outside its first frame.
+            webViewClient = WebViewClient()
+            webChromeClient = null
+            evaluateJavascript("document.querySelectorAll('video,audio').forEach(v=>{v.muted=true;v.pause()})", null)
+            stopLoading()
+            loadUrl("about:blank")
+            onPause()
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ destroy() }, 400L)
+        }
     })
 }

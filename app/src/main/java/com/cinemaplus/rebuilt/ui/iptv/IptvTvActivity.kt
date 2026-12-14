@@ -42,10 +42,11 @@ class IptvTvActivity : ComponentActivity() {
                 }
                 onDispose { }
             }
-            val type = Typography().let { t -> t.copy(bodyLarge = t.bodyLarge.copy(fontFamily = Cairo),
-                bodyMedium = t.bodyMedium.copy(fontFamily = Cairo), labelLarge = t.labelLarge.copy(fontFamily = Cairo),
-                bodySmall = t.bodySmall.copy(fontFamily = Cairo), titleMedium = t.titleMedium.copy(fontFamily = Cairo)) }
-            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+            val family = if (television) TvTypeface else Cairo
+            val type = Typography().let { t -> t.copy(bodyLarge = t.bodyLarge.copy(fontFamily = family),
+                bodyMedium = t.bodyMedium.copy(fontFamily = family), labelLarge = t.labelLarge.copy(fontFamily = family),
+                bodySmall = t.bodySmall.copy(fontFamily = family), titleMedium = t.titleMedium.copy(fontFamily = family)) }
+            CompositionLocalProvider(LocalCinemaTypeface provides family, LocalLayoutDirection provides LayoutDirection.Rtl) {
                 MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Ink, surface = Panel), typography = type) {
                     androidx.tv.material3.MaterialTheme {
                         if (television) TvScaled { IptvTvScreen(onExit = { finish() }) }

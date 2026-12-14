@@ -156,8 +156,8 @@ internal fun TvSettingsScreen(vm: CinemaViewModel) {
                     Divider()
                     SwitchRow("تشغيل الحلقة التالية تلقائياً", "بعد ${PlaybackSpeed.AUTO_NEXT_SECONDS} ثوانٍ من نهاية الحلقة", vm.autoNext) { vm.chooseAutoNext(!vm.autoNext) }
                     SwitchRow("فلترة المشاهد غير اللائقة", "تتخطّى المشاهد اعتمادًا على ملف الترجمة", vm.sceneFilter) { vm.chooseSceneFilter(!vm.sceneFilter) }
-                    SwitchRow("تشغيل البرومو في الخلفية", "في الصفحة الرئيسية وصفحة العمل", vm.trailerPreview) { vm.chooseTrailerPreview(!vm.trailerPreview) }
-                    SwitchRow("صوت البرومو", "يبدأ البرومو مكتومًا عند إيقافه", !vm.trailerMuted) { vm.chooseTrailerMuted(!vm.trailerMuted) }
+                    SwitchRow("تشغيل التريلر تلقائياً", "في الصفحة الرئيسية وصفحة العمل", vm.trailerPreview) { vm.chooseTrailerPreview(!vm.trailerPreview) }
+                    SwitchRow("كتم صوت التريلر", "تشغيل المعاينة بدون صوت", vm.trailerMuted) { vm.chooseTrailerMuted(!vm.trailerMuted) }
                 }
                 SettingsPane.Subtitles -> {
                     GroupTitle("اللغة المفضلة")
@@ -179,7 +179,7 @@ internal fun TvSettingsScreen(vm: CinemaViewModel) {
                     // Live sample at the real subtitle size, so the effect can be judged without starting a film.
                     Box(Modifier.fillMaxWidth().height(220.mx).clip(RoundedCornerShape(16.mx)).background(Brand.Raised),
                         contentAlignment = Alignment.BottomCenter) {
-                        androidx.compose.material3.Text("هكذا ستظهر الترجمة", color = Color.White, fontFamily = Cairo, fontWeight = FontWeight.Bold,
+                        androidx.compose.material3.Text("هكذا ستظهر الترجمة", color = Color.White, fontFamily = TvTypeface, fontWeight = FontWeight.Bold,
                             fontSize = (vm.subtitleSize / TvMetrics.TextScale).sp, maxLines = 1,
                             modifier = Modifier.padding(bottom = (vm.subtitleHeight * 320).toInt().mx + 12.mx)
                                 .background(Color.Black.copy(alpha = vm.subtitleBackground), RoundedCornerShape(6.mx)).padding(horizontal = 16.mx))

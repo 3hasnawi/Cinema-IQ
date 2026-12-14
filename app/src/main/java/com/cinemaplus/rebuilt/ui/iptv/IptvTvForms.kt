@@ -43,7 +43,7 @@ internal val LocalIptvCompactControls = staticCompositionLocalOf { false }
         scale = if (compact) TvButtonDefaults.scale(focusedScale = 1f, pressedScale = 1f) else TvButtonDefaults.scale(),
         shape = TvButtonDefaults.shape(if (compact) RoundedCornerShape(10.dp) else RoundedCornerShape(50)),
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)) {
-        androidx.tv.material3.Text(text, fontFamily = Cairo, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        androidx.tv.material3.Text(text, fontFamily = TvTypeface, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     }
 }
 
