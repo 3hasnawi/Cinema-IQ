@@ -5,7 +5,9 @@ import android.util.Log
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
+import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
+import androidx.media3.ui.SubtitleView
 import com.cinemaplus.rebuilt.data.SubtitleDiagnostic
 import java.io.IOException
 import com.cinemaplus.rebuilt.R
@@ -133,6 +135,7 @@ fun PlayerScreen(vm: CinemaViewModel) {
     var resumeAfterLifecyclePause by remember { mutableStateOf(false) }
     var seekKey by remember(film.id) { mutableIntStateOf(0) }
     var playerError by remember(choice) { mutableStateOf<String?>(null) }
+    var captions by remember(film.id) { mutableStateOf<List<Cue>>(emptyList()) }
     var tracks by remember { mutableStateOf(Tracks.EMPTY) }
     val isSeries = film.episode > 0 || film.series || vm.selected?.series == true
     val next = vm.nextEpisode()
@@ -257,6 +260,9 @@ fun PlayerScreen(vm: CinemaViewModel) {
                 }
             }
             override fun onCues(cueGroup: CueGroup) {
+                if (player.currentMediaItem?.mediaId == film.id || cueGroup.cues.isEmpty()) {
+                    captions = cueGroup.cues.map(::tvSubtitleCue)
+                }
                 trace("cues=${cueGroup.cues.size} atMs=${player.currentPosition}")
             }
             override fun onPlayerError(error: PlaybackException) {
@@ -463,24 +469,18 @@ fun PlayerScreen(vm: CinemaViewModel) {
             .inflate(R.layout.cinema_player_surface, null, false) as PlayerView).apply {
             this.player = player
             // TextureView keeps transformed Compose controls in the same composition on older TVs.
-            // Compose owns all input and visibility; Media3 still renders video and subtitles.
+            // Render text through one independent Media3 layer so PlayerView cannot
+            // restore the embedded line position on the next cue or track change.
+            subtitleView?.visibility = android.view.View.GONE
             useController = false; isFocusable = false; isFocusableInTouchMode = false
             descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
             setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
-        } }, update = { view ->
-            view.subtitleView?.apply {
-                setApplyEmbeddedStyles(false)
-                setApplyEmbeddedFontSizes(false)
-                setFixedTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, vm.subtitleSize)
-                setBottomPaddingFraction(vm.subtitleHeight)
-                setStyle(androidx.media3.ui.CaptionStyleCompat(android.graphics.Color.WHITE,
-                    android.graphics.Color.argb((vm.subtitleBackground * 255).toInt(), 0, 0, 0),
-                    android.graphics.Color.TRANSPARENT, androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_OUTLINE,
-                    android.graphics.Color.BLACK, null))
-            }
-        }, modifier = Modifier.fillMaxSize())
+        } }, modifier = Modifier.fillMaxSize())
 
-        AnimatedVisibility(controlsVisible, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) {
+        val editingStyle = panel == PlayerPanel.SubtitleStyle
+        val bottom = tvSubtitleBottom(vm.subtitleHeight, controlsVisible && !editingStyle, episodesShown)
+        AnimatedVisibility(controlsVisible, enter = fadeIn(tween(200)), exit = fadeOut(tween(200)),
+            modifier = Modifier.graphicsLayer { alpha = if (editingStyle) 0f else 1f }) {
             Box(Modifier.fillMaxSize().drawBehind {
                 // Extend the lower scrim on pause so the synopsis remains readable over the video.
                 val top = size.height * 260f / 1080f
@@ -510,7 +510,8 @@ fun PlayerScreen(vm: CinemaViewModel) {
                 if (paused) CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                     TvPausedInfo(vm, film, duration,
                         Modifier.align(AbsoluteAlignment.BottomRight)
-                            .absolutePadding(right = 96.mx, bottom = 292.mx)
+                            .absolutePadding(right = 96.mx, bottom = if (captions.isEmpty()) 292.mx
+                                else (bottom * 1080 + 40).roundToInt().mx + with(LocalDensity.current) { (vm.subtitleSize * 2.8f).sp.toDp() })
                             .widthIn(max = 860.mx))
                 }
                 PlayerControl("إغلاق", "×", modifier = Modifier.focusRequester(backFocus).focusProperties { down = seekFocus },
@@ -579,6 +580,7 @@ fun PlayerScreen(vm: CinemaViewModel) {
                 }
             }
         }
+        TvPlayerCaptions(captions, bottom, vm.subtitleSize, vm.subtitleBackground, editingStyle)
         if(promptShown && panel == null && !episodesShown && seekKey == 0) {
             // Skip-intro / next-episode prompt above the controls on the end side (left in RTL).
             // Right above the timeline on the end side; it takes focus when it appears (see the prompt effect).
@@ -657,13 +659,6 @@ fun PlayerScreen(vm: CinemaViewModel) {
                     }
                     PlayerOption("إعادة الضبط الافتراضي", false) {
                         interact(); vm.chooseSubtitleSize(22f); vm.chooseSubtitleBackground(.5f); vm.chooseSubtitleHeight(.08f)
-                    }
-                    Box(Modifier.fillMaxWidth().padding(top = 10.mx).background(Brand.Raised, RoundedCornerShape(18.mx))
-                        .padding(vertical = 20.mx), contentAlignment = Alignment.Center) {
-                        // The sample keeps the real subtitle size: this screen runs under the TV text scale.
-                        androidx.compose.material3.Text("هذا نص تجريبي للترجمة", color = Color.White, fontFamily = TvTypeface,
-                            fontSize = (vm.subtitleSize / TvMetrics.TextScale).sp, maxLines = 1,
-                            modifier = Modifier.background(Color.Black.copy(alpha = vm.subtitleBackground)).padding(horizontal = 16.mx, vertical = 4.mx))
                     }
                 }
                 PlayerPanel.Subtitles -> {
@@ -1034,4 +1029,34 @@ private class TvStreamLoadPolicy : DefaultLoadErrorHandlingPolicy() {
             (status == 404 || status == 410 || status == 503)) return C.TIME_UNSET
         return super.getRetryDelayMsFor(loadErrorInfo)
     }
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+private fun BoxScope.TvPlayerCaptions(
+    captions: List<Cue>, bottom: Float, sizeSp: Float, background: Float, editing: Boolean
+) {
+    val sample = remember { listOf(Cue.Builder().setText("هذا نص تجريبي للترجمة").build()) }
+    val lines = if (editing && captions.isEmpty()) sample else captions
+    // Leave the left-hand style panel clear. Preview the actual resting height.
+    AndroidView(
+        factory = { context ->
+            SubtitleView(context).apply {
+                setApplyEmbeddedStyles(false)
+                setApplyEmbeddedFontSizes(false)
+                isFocusable = false
+            }
+        },
+        modifier = Modifier.align(AbsoluteAlignment.CenterRight).fillMaxHeight()
+            .fillMaxWidth(if (editing) .57f else 1f),
+        update = { view ->
+            view.setFixedTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, sizeSp)
+            view.setBottomPaddingFraction(bottom)
+            view.setStyle(androidx.media3.ui.CaptionStyleCompat(android.graphics.Color.WHITE,
+                android.graphics.Color.argb((background * 255).toInt(), 0, 0, 0),
+                android.graphics.Color.TRANSPARENT, androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                android.graphics.Color.BLACK, null))
+            view.setCues(lines)
+        }
+    )
 }
