@@ -69,30 +69,41 @@ fun PillButton(
     }
 }
 
+internal val TvControlHeight = 78.mx
+
+/** A constant footprint keeps adjacent controls still as focus moves. */
+@Composable
+internal fun Modifier.tvControlSurface(focused: Boolean): Modifier {
+    val amount by animateFloatAsState(if (focused) 1f else 0f, tween(165), label = "Control focus")
+    val fill = if (focused) Color.White else Color(0xA63B3D42)
+    return graphicsLayer {
+        scaleX = 1f + amount * .055f
+        scaleY = scaleX
+    }.background(fill, CircleShape)
+        .border(1.dp, Color.White.copy(alpha = if (focused) .9f else .20f), CircleShape)
+}
+
 /** Round glass button (my list, trailer…); white with a dark glyph when focused. */
 @Composable
 fun CircleButton(
     icon: ImageVector,
     label: String,
     modifier: Modifier = Modifier,
-    size: Dp = 76.mx,
+    size: Dp = TvControlHeight,
     onClick: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused) 1.06f else 1f, tween(140), label = "Circle focus")
     Box(
         modifier
             .zIndex(if (focused) 1f else 0f)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
             .size(size)
-            .background(if (focused) Color.White else Brand.GlassFill, CircleShape)
-            .then(if (focused) Modifier else Modifier.border(1.dp, Brand.GlassStroke, CircleShape))
+            .tvControlSurface(focused)
             .onFocusChanged { focused = it.isFocused }
             .clickable(remember { MutableInteractionSource() }, null, onClick = onClick)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center
     ) {
-        Icon(icon, null, Modifier.size(size * .42f), tint = if (focused) Brand.OnPrimary else Color.White)
+        Icon(icon, null, Modifier.size(size * .51f), tint = if (focused) Brand.OnPrimary else Color.White)
     }
 }
 

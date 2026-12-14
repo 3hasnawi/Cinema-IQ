@@ -16,7 +16,8 @@ data class Film(
     val genreIds: Set<Int> = emptySet(), val imdbRating: String = "", val tmdbRating: String = "", val airDate: String = "", val originalLanguage: String = "",
     val episodeTitle: String = "",
     /** Intro and credits times when the source provides them; all zero otherwise. */
-    val markers: SkipMarkers = SkipMarkers()
+    val markers: SkipMarkers = SkipMarkers(),
+    val artworkIMDbId: String = ""
 )
 data class Subtitle(val url: String, val language: String = "und", val title: String = "ترجمة", val mimeType: String = "text/vtt")
 data class Stream(val url: String, val resolution: String)
@@ -54,7 +55,7 @@ object JsonMapper {
             text(o, "videoQuality", "quality", "resolution", "contentQuality"),
             text(o, "videoVersion", "videoEdition", "edition", "releaseType", "release_type"),
             imdbRating = imdbRating(o), originalLanguage = text(o, "original_language", "originalLanguage"),
-            markers = SkipMarkers.from(o))
+            markers = SkipMarkers.from(o), artworkIMDbId = TvHeroCatalog.identifier(text(o, "imdbUrlRef", "artworkIMDbId", "imdbId")))
     }
     /** First usable rating among the known keys, normalized to a one-decimal 0-10 string; blank when missing or zero. */
     fun rating(o: JSONObject): String {

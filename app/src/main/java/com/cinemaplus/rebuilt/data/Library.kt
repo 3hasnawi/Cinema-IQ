@@ -125,7 +125,8 @@ class Library(context: Context, val profileId: String = ProfileList.MAIN) {
     var quality: String
         get() = prefs.getString("quality", "تلقائي") ?: "تلقائي"
         set(v) { prefs.edit().putString("quality", v).apply() }
-    /** Trailer previews start muted unless the user turns sound on in settings. */
+    /** Explicit per-profile choices always win over the initial interface default. */
+    fun trailerMutedFor(television: Boolean) = prefs.getBoolean("trailer_muted", !television)
     var trailerMuted: Boolean
         get() = prefs.getBoolean("trailer_muted", true)
         set(v) { prefs.edit().putBoolean("trailer_muted", v).apply() }

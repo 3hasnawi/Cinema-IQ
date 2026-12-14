@@ -51,9 +51,23 @@ import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.cinemaplus.rebuilt.CinemaViewModel
+import com.cinemaplus.rebuilt.data.ContinueWatching
 import com.cinemaplus.rebuilt.data.Film
+import com.cinemaplus.rebuilt.data.TvHeroCatalog
+import com.cinemaplus.rebuilt.data.TvHeroArt
+import androidx.compose.ui.platform.LocalDensity
 import com.cinemaplus.rebuilt.data.relatedFilms
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+
+internal fun detailsResume(
+    seasons: List<com.cinemaplus.rebuilt.data.Season>, chosenSeason: Int?,
+    completed: (String) -> Boolean, progress: (String) -> Long
+): Film? = ContinueWatching.resume(seasons.filter { chosenSeason == null || it.number == chosenSeason }, completed, progress)
+
+internal fun repeatedEpisodeTitles(episodes: List<Film>): Set<String> =
+    episodes.flatMap { listOf(it.title, it.episodeTitle).distinct() }.filter(String::isNotBlank)
+        .groupingBy { it }.eachCount().filterValues { it > 1 }.keys
 
 /** Rows keep the focused card in the middle of the screen. */
 private object CenteredDetailsRow : BringIntoViewSpec {
@@ -61,16 +75,19 @@ private object CenteredDetailsRow : BringIntoViewSpec {
         offset - (containerSize - size) / 2f
 }
 
-/**
- * TV details: full-screen artwork (and, when enabled, the muted trailer), the title in the top corner on the start
- * side and the facts, story and actions in the bottom corner. Down raises a band of season tabs and episode cards
- * (or similar titles); Down again raises the cast as round portraits. Up lowers them again; Back leaves the page.
- */
+/** The title and actions move together to reveal the selected shelf. */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun MovieDetailsScreen(vm: CinemaViewModel, ageRating: String? = null, displayQuality: String? = null) {
     val sourceFilm = vm.selected ?: return
     val film = vm.withArtwork(sourceFilm)
+    val art = rememberTvArt(vm, film)
+    val entrance = remember(film.id) { Animatable(if (vm.relatedReturn == null) 0f else 1f) }
+    val fromHero = remember(film.id) { vm.tvHighlights.any { it.id == film.id } && vm.relatedReturn == null }
+    LaunchedEffect(entrance) {
+        withFrameNanos { }
+        entrance.animateTo(1f, tween(300, easing = androidx.compose.animation.core.LinearOutSlowInEasing))
+    }
     val playFocus = remember(film.id) { FocusRequester() }
     val tabFocus = remember(film.id) { FocusRequester() }
     val rowFocus = remember(film.id) { FocusRequester() }
@@ -81,14 +98,25 @@ fun MovieDetailsScreen(vm: CinemaViewModel, ageRating: String? = null, displayQu
     val episodes = season?.episodes.orEmpty()
     // A series shows the selected season's year; it falls back to the series year when TMDB gave no season date.
     // The selected season's own year: its air date, else its first episode's air date or year; the series year last.
-    val seasonYear = if (!film.series || season == null) null else {
+    val seasonYear = remember(season, film.series) { if (!film.series || season == null) null else {
         fun year(text: String?) = text?.trim()?.take(4)?.takeIf { y -> y.length == 4 && y.all { it.isDigit() } }
         year(season.airDate) ?: season.episodes.mapNotNull { year(it.airDate) }.minOrNull()
             ?: season.episodes.mapNotNull { year(it.year) }.minOrNull()
-    }
+    } }
     LaunchedEffect(film.id, season?.number) { if (season != null) vm.enrichSelectedSeason() }
-    val candidates = vm.shelves.map { it.copy(films = it.films.map(vm::withArtwork)) }
-    val related = relatedFilms(film, candidates)
+    val localRelated = remember(film.id, film.genreIds, film.originalLanguage, film.rating, film.year, vm.shelves, vm.artworkCount) {
+        relatedFilms(film, vm.shelves.map { it.copy(films = it.films.map(vm::withArtwork)) })
+    }
+    val restored = remember(film.id) { vm.relatedReturn }
+    var suggestions by remember(film.id) { mutableStateOf(emptyList<Film>()) }
+    val related = restored?.movies ?: remember(localRelated, suggestions, film.artworkIMDbId) { (localRelated + suggestions)
+        .filter { it.id != film.id && (film.artworkIMDbId.isBlank() || it.artworkIMDbId != film.artworkIMDbId) }
+        .distinctBy { it.id }.distinctBy { it.artworkIMDbId.ifBlank { it.id } }.take(24) }
+    LaunchedEffect(film.id, art.genres) {
+        if (restored == null && !film.series && related.size < 6) {
+            vm.similarMovies(film, art.genres) { suggestions = it }
+        }
+    }
     LaunchedEffect(film.id, vm.shelves) {
         vm.enrich(vm.shelves.flatMap { it.films }.filter { it.series == film.series && it.episode == 0 && it.id != film.id }
             .distinctBy { it.id }.take(36))
@@ -97,13 +125,23 @@ fun MovieDetailsScreen(vm: CinemaViewModel, ageRating: String? = null, displayQu
     val revision = vm.libraryRevision
     val saved = remember(revision, film.id) { vm.library.favorites().any { it.id == film.id } }
     // The episode Play starts: the one in progress, else the first not yet watched.
-    val resume = remember(film.id, vm.seasons, revision) { if (film.series) vm.resumeEpisode(film) else null }
+    var chosenSeason by remember(film.id) { mutableStateOf<Int?>(null) }
+    val resume = remember(film.id, vm.seasons, chosenSeason, revision) {
+        if (!film.series) null else detailsResume(vm.seasons, chosenSeason, vm.library::isCompleted, vm.library::progress)
+            ?.copy(seriesId = film.id)
+    }
+    LaunchedEffect(film.id, resume?.season) {
+        if (chosenSeason == null && resume != null) {
+            val index = vm.seasons.indexOfFirst { it.number == resume.season }
+            if (index >= 0 && index != vm.seasonIndex) vm.seasonIndex = index
+        }
+    }
     val target = if (film.series) resume else film
     val started = target != null && vm.library.progress(target.id) > 0
     val playLabel = when {
         target == null -> "شاهد الآن"
         target.episode > 0 && started -> "تابع المشاهدة · م${target.season} ح${target.episode}"
-        target.episode > 0 && (target.episode > 1 || target.season > 1) -> "شاهد الحلقة ${target.episode}"
+        target.episode > 0 -> "شاهد الموسم ${target.season}، الحلقة ${target.episode}"
         started -> "تابع المشاهدة"
         else -> "شاهد الآن"
     }
@@ -114,7 +152,7 @@ fun MovieDetailsScreen(vm: CinemaViewModel, ageRating: String? = null, displayQu
         if (film.series) vm.seasons.forEachIndexed { index, value -> add(DetailsTab("season-$index", "الموسم ${value.number}", index)) }
         if (related.isNotEmpty()) add(DetailsTab("related", "أعمال مشابهة", -1))
     }
-    var tabKey by remember(film.id) { mutableStateOf<String?>(null) }
+    var tabKey by remember(film.id) { mutableStateOf(if (restored != null) "related" else null) }
     val activeTab = tabs.firstOrNull { it.key == tabKey } ?: tabs.firstOrNull { it.season == vm.seasonIndex } ?: tabs.firstOrNull()
 
     BackHandler(enabled = !showTrailer) { vm.backDetail() }
@@ -125,46 +163,58 @@ fun MovieDetailsScreen(vm: CinemaViewModel, ageRating: String? = null, displayQu
     val cast = credits?.cast.orEmpty()
     var episodesHeight by remember { mutableIntStateOf(0) }
     var castHeight by remember { mutableIntStateOf(0) }
-    val lift by animateFloatAsState(when (stage) {
-        0 -> (episodesHeight + castHeight).toFloat()
-        1 -> castHeight.toFloat()
-        else -> 0f
-    }, tween(380, easing = FastOutSlowInEasing), label = "Details bands")
+    // Reserve shelf space while the source loads. A late row must not push the actions upwards.
+    var awaitingShelf by remember(film.id) { mutableStateOf(true) }
+    LaunchedEffect(film.id, vm.detailBusy) {
+        if (!vm.detailBusy) { delay(1800); awaitingShelf = false }
+    }
+    val reserve = with(LocalDensity.current) { 238.mx.toPx() }
+    val peek by animateFloatAsState(if (tabs.isNotEmpty() || awaitingShelf) reserve else 0f,
+        tween(220), label = "Details shelf space")
+    // Only focus changes animate. New episode data must not slide the entire page twice.
+    val shelfOffset by animateFloatAsState(if (stage == 0) 1f else 0f, tween(240), label = "Shelf")
+    val castOffset by animateFloatAsState(if (stage < 2) 1f else 0f, tween(240), label = "Cast")
     val infoAlpha by animateFloatAsState(if (stage == 2) 0f else 1f, tween(260), label = "Details info")
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
         Box(Modifier.fillMaxSize().background(Brand.Background)) {
-            DetailsArtwork(film, vm.trailerPreview && !showTrailer, Modifier.fillMaxSize())
-            KeyHint("→", "رجوع", Modifier.align(Alignment.TopEnd).padding(end = 58.mx, top = 48.mx))
-            // The title stays in the top corner on the start side (right in RTL).
-            Text(mediaTitle(film), color = Color.White, fontFamily = Cairo, fontWeight = FontWeight.Bold,
-                fontSize = 72.ms, lineHeight = (72 * 1.15).toInt().ms, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.align(Alignment.TopStart).padding(start = 96.mx, top = 72.mx).widthIn(max = 1000.mx))
-
+            DetailsArtwork(film, art, entrance, fromHero, stage == 0 && vm.trailerPreview && !showTrailer, Modifier.fillMaxSize())
             // Taller than the screen when all bands are laid out; anchored at the bottom and lifted band by band.
             Column(Modifier.align(Alignment.BottomStart).fillMaxWidth()
                 .wrapContentHeight(align = Alignment.Bottom, unbounded = true)
-                .graphicsLayer { translationY = lift }) {
+                .graphicsLayer {
+                    translationY = (episodesHeight - peek) * shelfOffset + castHeight * castOffset +
+                        (1f - entrance.value) * 32.mx.toPx()
+                    alpha = .35f + .65f * entrance.value
+                }) {
                 // Information and actions in the bottom corner on the start side.
-                Column(Modifier.padding(start = 96.mx, bottom = 64.mx).width(900.mx).graphicsLayer { alpha = infoAlpha },
+                Column(Modifier.padding(start = 96.mx, bottom = 54.mx).width(930.mx).graphicsLayer { alpha = infoAlpha },
                     verticalArrangement = Arrangement.spacedBy(18.mx)) {
+                    var logoReady by remember(film.id, art.logo) { mutableStateOf(false) }
+                    Box(Modifier.width(730.mx).height(176.mx).padding(bottom = 12.mx), contentAlignment = Alignment.BottomStart) {
+                        if (!logoReady) Text(mediaTitle(film), color = Color.White, fontFamily = TvTypeface,
+                            fontWeight = FontWeight.Bold, fontSize = 60.ms, lineHeight = 78.ms,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (art.logo.isNotBlank()) key(art.logo) {
+                            AsyncImage(art.logo, mediaTitle(film), Modifier.fillMaxSize(),
+                                alignment = Alignment.BottomStart, contentScale = ContentScale.Fit,
+                                onSuccess = { logoReady = true }, onError = { logoReady = false })
+                        }
+                    }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(14.mx), verticalArrangement = Arrangement.spacedBy(6.mx),
                         itemVerticalAlignment = Alignment.CenterVertically) {
                         val seasons = if (film.series && vm.seasons.isNotEmpty())
                             (if (vm.seasons.size == 1) "موسم واحد" else if (vm.seasons.size == 2) "موسمان" else "${vm.seasons.size} مواسم") else ""
                         val rating = if (film.imdbRating.isNotBlank()) "IMDb ${film.imdbRating}"
                             else film.rating.takeIf { (it.toFloatOrNull() ?: 0f) > 0f }?.let { "★ $it" }.orEmpty()
-                        val facts = listOf(rating, seasonYear ?: film.year, seasons, formatContentDuration(film.duration)).filter(String::isNotBlank)
-                        facts.forEachIndexed { i, fact ->
-                            if (i > 0) Label("•", 13, Brand.BorderStrong)
-                            Label(fact, 13, if (i == 0 && rating.isNotBlank()) Color(0xFFF5C518) else Brand.TextSecondary, i == 0 && rating.isNotBlank(), lines = 1)
-                        }
+                        TvTitleFacts(listOf(if (film.series) "مسلسل" else "فيلم", seasonYear ?: film.year,
+                            seasons, if (film.series) "" else formatContentDuration(film.duration)), rating)
                         MetaChip(ageRating.orEmpty())
                         listOf(film.contentQuality, displayQuality.orEmpty(), film.edition).filter(String::isNotBlank).distinct()
                             .forEach { MetaChip(it, glass = true) }
                     }
-                    Text(film.description.ifBlank { if (vm.detailBusy) "جارٍ تحميل التفاصيل…" else "لا يتوفر وصف لهذا العمل." },
-                        color = Brand.TextSecondary, fontFamily = Cairo, fontSize = 24.ms, lineHeight = (24 * 1.6).toInt().ms,
-                        maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    TvSynopsis(film.description.ifBlank {
+                        if (vm.detailBusy) "جارٍ تحميل التفاصيل…" else "لا يتوفر وصف لهذا العمل."
+                    })
                     val people = when {
                         !credits?.directors.isNullOrEmpty() -> "إخراج: " + credits!!.directors.joinToString("، ")
                         !credits?.creators.isNullOrEmpty() -> "صنّاع العمل: " + credits!!.creators.joinToString("، ")
@@ -195,7 +245,7 @@ fun MovieDetailsScreen(vm: CinemaViewModel, ageRating: String? = null, displayQu
                         // A scrolling row: series with many seasons used to overflow and overlap here.
                         val tabState = rememberLazyListState()
                         val activeIndex = tabs.indexOf(activeTab).coerceAtLeast(0)
-                        LaunchedEffect(film.id, tabs.size) { tabState.scrollToItem(activeIndex) }
+                        LaunchedEffect(film.id, tabs.size, if (tabKey == null) activeIndex else null) { tabState.scrollToItem(activeIndex) }
                         CompositionLocalProvider(LocalBringIntoViewSpec provides CenteredDetailsRow) {
                             LazyRow(state = tabState, contentPadding = PaddingValues(start = 96.mx, end = 58.mx),
                                 horizontalArrangement = Arrangement.spacedBy(12.mx), verticalAlignment = Alignment.CenterVertically,
@@ -207,28 +257,44 @@ fun MovieDetailsScreen(vm: CinemaViewModel, ageRating: String? = null, displayQu
                                             Modifier.then(if (tab == activeTab) Modifier.focusRequester(tabFocus) else Modifier)
                                                 .focusProperties { up = playFocus; down = rowFocus }) {
                                             tabKey = tab.key
-                                            if (tab.season >= 0 && vm.seasonIndex != tab.season) vm.seasonIndex = tab.season
+                                            if (tab.season >= 0) {
+                                                chosenSeason = vm.seasons[tab.season].number
+                                                vm.seasonIndex = tab.season
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
                         val rowState = rememberLazyListState()
+                        var lastCard by remember(film.id, activeTab?.key) { mutableStateOf(if (activeTab?.season == -1) restored?.focused else null) }
                         val showRelated = activeTab?.season == -1
-                        val items = if (showRelated) related else episodes.map { it.copy(seriesId = film.id, season = season?.number ?: it.season) }
+                        val items = if (showRelated) related else remember(film.id, season) {
+                            episodes.map { it.copy(seriesId = film.id, season = season?.number ?: it.season) }
+                        }
+                        val seriesTitles = remember(film, episodes) {
+                            setOf(film.title, film.enTitle, film.originalTitle) + repeatedEpisodeTitles(episodes)
+                        }
                         val startIndex = if (!showRelated) items.indexOfFirst { it.id == resume?.id }.coerceAtLeast(0) else 0
-                        LaunchedEffect(activeTab?.key, items.size) { if (items.isNotEmpty()) rowState.scrollToItem(startIndex) }
+                        val returnIndex = items.indexOfFirst { it.id == lastCard }.takeIf { it >= 0 } ?: startIndex
+                        LaunchedEffect(film.id, activeTab?.key, items.isNotEmpty()) {
+                            if (items.isNotEmpty()) {
+                                rowState.scrollToItem(returnIndex)
+                                if (showRelated && restored != null) awaitTvFocus { rowFocus }
+                            }
+                        }
                         CompositionLocalProvider(LocalBringIntoViewSpec provides CenteredDetailsRow) {
-                            LazyRow(state = rowState, contentPadding = PaddingValues(start = 96.mx, end = 58.mx, top = 12.mx, bottom = 12.mx),
-                                horizontalArrangement = Arrangement.spacedBy(28.mx), modifier = Modifier.fillMaxWidth().focusGroup()) {
+                            LazyRow(state = rowState, contentPadding = PaddingValues(start = 96.mx, end = 58.mx, top = 20.mx, bottom = 14.mx),
+                                horizontalArrangement = Arrangement.spacedBy(36.mx), modifier = Modifier.fillMaxWidth().focusGroup()) {
                                 itemsIndexed(items, key = { _, item -> item.id }) { index, item ->
-                                    val cardModifier = Modifier.then(if (index == startIndex) Modifier.focusRequester(rowFocus) else Modifier)
+                                    val cardModifier = Modifier.then(if (index == returnIndex) Modifier.focusRequester(rowFocus) else Modifier)
+                                        .onFocusChanged { if (it.isFocused) lastCard = item.id }
                                         .focusProperties { up = tabFocus; if (cast.isNotEmpty()) down = castFocus }
                                     if (showRelated) {
-                                        FilmCard(item, vm.library.fraction(item.id), wide = true, width = 360.mx, modifier = cardModifier,
-                                            titleOnly = true) { vm.open(item) }
+                                        FilmCard(item, vm.library.fraction(item.id), wide = true, width = 448.mx, modifier = cardModifier,
+                                            homeArtwork = rememberTvArt(vm, item).wide, titleOnly = true) { vm.openRelated(item, items) }
                                     } else {
-                                        EpisodeCard(item, vm, revision, setOf(film.title, film.enTitle, film.originalTitle), cardModifier) { vm.play(item) }
+                                        EpisodeCard(item, vm, revision, art, seriesTitles, cardModifier) { vm.play(item) }
                                     }
                                 }
                             }
@@ -263,6 +329,7 @@ fun MovieDetailsScreen(vm: CinemaViewModel, ageRating: String? = null, displayQu
     var trailerSeen by remember(film.id) { mutableStateOf(false) }
     LaunchedEffect(film.id, showTrailer, target != null) {
         if (showTrailer) { trailerSeen = true; return@LaunchedEffect }
+        if (stage != 0 || (restored != null && !trailerSeen)) return@LaunchedEffect
         awaitTvFocus { if (trailerSeen || target == null) trailerFocus else playFocus }
     }
 }
@@ -302,34 +369,67 @@ internal fun KeyHint(key: String, text: String, modifier: Modifier = Modifier) {
     }
 }
 
-/** Artwork with the brief's scrims; when trailer previews are on, the muted trailer replaces it after 3 s. */
+/** Keep the artwork visible until the preview starts. Leaving the actions releases the player. */
 @Composable
-private fun DetailsArtwork(film: Film, trailerAllowed: Boolean, modifier: Modifier) {
+private fun DetailsArtwork(film: Film, art: TvHeroArt,
+    entrance: Animatable<Float, androidx.compose.animation.core.AnimationVector1D>,
+    fromHero: Boolean, trailerAllowed: Boolean, modifier: Modifier) {
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     var ids by remember(film.id) { mutableStateOf<List<String>>(emptyList()) }
     var index by remember(film.id) { mutableIntStateOf(0) }
     var playing by remember(film.id) { mutableStateOf(false) }
-    val artAlpha by animateFloatAsState(if (playing) 0f else 1f, tween(700), label = "Details trailer fade")
+    val artAlpha by animateFloatAsState(if (playing && trailerAllowed) 0f else 1f, tween(700), label = "Details trailer fade")
+    val currentArt by rememberUpdatedState(art)
     LaunchedEffect(film.id, trailerAllowed) {
         playing = false
-        if (trailerAllowed) { delay(3_000); ids = TrailerResolver.candidates(film) } else ids = emptyList()
+        ids = emptyList()
+        index = 0
+        if (trailerAllowed) {
+            delay(5_000)
+            val direct = listOfNotNull(TrailerResolver.parseId(film.trailer),
+                TrailerResolver.parseId(currentArt.trailer)).distinct()
+            ids = direct.ifEmpty { TrailerResolver.candidates(film) }
+        }
+    }
+    LaunchedEffect(film.id, ids, index) {
+        if (ids.isNotEmpty()) {
+            snapshotFlow { playing }.first { it }
+            delay(25_000)
+            playing = false
+            delay(700)
+            ids = emptyList()
+        }
     }
     Box(modifier) {
         val id = ids.getOrNull(index)
         if (trailerAllowed && id != null) key(id) {
             TrailerPreview(id, Modifier.fillMaxSize(), onPlaying = { playing = true; TrailerResolver.markWorking(film.id, id) },
-                onFailed = { if (index + 1 < ids.size) index++ else ids = emptyList() })
+                onFailed = { playing = false; if (index + 1 < ids.size) index++ else ids = emptyList() })
         }
-        val image = film.backdrop.ifBlank { film.poster }
-        if (image.isNotBlank()) AsyncImage(ImageRequest.Builder(LocalContext.current).data(image).crossfade(true).build(), null,
-            Modifier.fillMaxSize().graphicsLayer { alpha = artAlpha }, contentScale = ContentScale.Crop)
-        else Box(Modifier.fillMaxSize().background(Brand.Raised))
+        val fallback = film.backdrop.ifBlank { film.poster }
+        var failed by remember(film.id, art.wide) { mutableStateOf(false) }
+        val wide = art.wide.isNotBlank() && !failed
+        val image = if (wide) art.wide else fallback
+        if (image.isNotBlank()) key(image) {
+            val context = LocalContext.current
+            val request = remember(context, image) {
+                heroRequest(context, image)
+            }
+            AsyncImage(request, null, Modifier.fillMaxSize().graphicsLayer {
+                alpha = artAlpha
+                // The home crop is centered in the top 76% of the viewport.
+                if (fromHero && wide) translationY = -.12f * size.height * (1f - entrance.value)
+            },
+                alignment = if (wide) Alignment.Center else Alignment.TopEnd,
+                contentScale = if (wide) ContentScale.Crop else ContentScale.Fit,
+                onError = { failed = true })
+        }
         Box(Modifier.fillMaxSize().drawWithCache {
-            val bg = Brand.Background
+            val bg = Color(0xFF11151C)
             // Full-screen art: dark behind the text on the start side and towards the bottom, where the bands rise.
-            val stops = arrayOf(0f to bg.copy(alpha = .94f), .38f to bg.copy(alpha = .70f), .66f to bg.copy(alpha = .18f), 1f to Color.Transparent)
+            val stops = arrayOf(0f to bg.copy(alpha = .89f), .39f to bg.copy(alpha = .68f), .52f to bg.copy(alpha = .46f), .72f to bg.copy(alpha = .03f), 1f to Color.Transparent)
             val side = Brush.horizontalGradient(*(if (rtl) stops.map { (1f - it.first) to it.second }.reversed().toTypedArray() else stops))
-            val bottom = Brush.verticalGradient(0f to bg.copy(alpha = .55f), .22f to Color.Transparent, .50f to Color.Transparent, 1f to bg)
+            val bottom = Brush.verticalGradient(0f to Color.Transparent, .33f to Color.Transparent, .62f to bg.copy(alpha = .44f), .85f to bg, 1f to bg)
             onDrawBehind { drawRect(side); drawRect(bottom) }
         })
         if (playing && LocalTrailerMuted.current) Row(Modifier.align(Alignment.TopEnd).padding(top = 48.mx, end = 58.mx),
@@ -339,21 +439,19 @@ private fun DetailsArtwork(film: Film, trailerAllowed: Boolean, modifier: Modifi
     }
 }
 
-/** White rounded rectangle with the resume label and a 6 px progress strip along its bottom. */
+/** Playback pill with the resume label and a 6 px progress strip along its bottom. */
 @Composable
 private fun ResumeButton(text: String, progress: Float, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused) 1.04f else 1f, tween(140), label = "Resume focus")
-    val radius = 16.mx
-    Box(modifier.zIndex(if (focused) 1f else 0f).graphicsLayer { scaleX = scale; scaleY = scale; alpha = if (enabled) 1f else .5f }
-        .focusRingBehind(focused, radius)
-        .height(76.mx).widthIn(min = 340.mx).clip(RoundedCornerShape(radius)).background(Color.White)
+    val ink = if (focused) Brand.OnPrimary else Color.White
+    Box(modifier.zIndex(if (focused) 1f else 0f).graphicsLayer { alpha = if (enabled) 1f else .5f }
+        .height(TvControlHeight).widthIn(min = 270.mx).tvControlSurface(focused).clip(CircleShape)
         .onFocusChanged { focused = it.isFocused }
         .clickable(remember { MutableInteractionSource() }, null, enabled = enabled, onClick = onClick)) {
         Row(Modifier.align(Alignment.Center).padding(horizontal = 36.mx), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.mx)) {
-            Icon(Icons.Rounded.PlayArrow, null, Modifier.size(26.mx), tint = Brand.OnPrimary)
-            Label(text, 15, Brand.OnPrimary, true, lines = 1)
+            Icon(Icons.Rounded.PlayArrow, null, Modifier.size(40.mx), tint = ink)
+            Label(text, 15, ink, true, lines = 1)
         }
         if (progress > 0f) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(6.mx).drawBehind {
             drawRect(Brand.TextSecondary)
@@ -377,23 +475,31 @@ private fun DetailsTabPill(text: String, selected: Boolean, modifier: Modifier, 
     }
 }
 
-/** 360×203 episode card: duration chip in the corner, progress strip, "episode N" and its name below. */
+/** 448×252 episode card: duration chip in the corner, progress strip, "episode N" and its name below. */
 @Composable
-private fun EpisodeCard(item: Film, vm: CinemaViewModel, revision: Int, seriesTitles: Set<String>, modifier: Modifier, onClick: () -> Unit) {
-    var details by remember(item.id) { mutableStateOf(item) }
-    LaunchedEffect(item.id) { details = vm.episodeCardDetails(item) }
+private fun EpisodeCard(item: Film, vm: CinemaViewModel, revision: Int, art: TvHeroArt, seriesTitles: Set<String>, modifier: Modifier, onClick: () -> Unit) {
+    var details by remember(item) { mutableStateOf(item) }
+    LaunchedEffect(item) {
+        delay(320)
+        details = vm.episodeCardDetails(item)
+    }
     val focusAnim = remember(item.id) { Animatable(0f) }
     var focused by remember(item.id) { mutableStateOf(false) }
     LaunchedEffect(focused) { focusAnim.animateTo(if (focused) 1f else 0f, tween(140, easing = FastOutSlowInEasing)) }
     val progress = remember(revision, item.id) { vm.library.fraction(item.id) }
     val complete = remember(revision, item.id) { vm.library.isCompleted(item.id) }
-    val image = vm.withArtwork(details).let { it.backdrop.ifBlank { it.poster } }.ifBlank { item.backdrop.ifBlank { item.poster } }
-    val name = com.cinemaplus.rebuilt.data.EpisodeLabels.title(item.episodeTitle.ifBlank { details.episodeTitle.ifBlank { details.title } }, seriesTitles)
+    val still = TvHeroCatalog.still(art.seriesIMDb, item.season, item.episode)
+    val fallback = vm.withArtwork(details).backdrop.ifBlank { item.backdrop }.ifBlank { details.poster }
+    val images = remember(still, fallback, art.wide) { listOf(still, art.wide, fallback).filter(String::isNotBlank).distinct() }
+    var imageIndex by remember(images) { mutableIntStateOf(0) }
+    val image = images.getOrNull(imageIndex)
+    val name = com.cinemaplus.rebuilt.data.EpisodeLabels.title(
+        item.episodeTitle.ifBlank { details.episodeTitle.ifBlank { details.title } }, seriesTitles)
     val duration = formatContentDuration(item.duration.ifBlank { details.duration })
     val radius = TvMetrics.CardRadius
-    Column(Modifier.width(360.mx), verticalArrangement = Arrangement.spacedBy(10.mx)) {
-        Box(modifier.fillMaxWidth().height(203.mx)
-            .graphicsLayer { val s = 1f + .06f * focusAnim.value; scaleX = s; scaleY = s }
+    Column(Modifier.width(448.mx), verticalArrangement = Arrangement.spacedBy(22.mx)) {
+        Box(modifier.fillMaxWidth().height(252.mx)
+            .graphicsLayer { val s = 1f + .04f * focusAnim.value; scaleX = s; scaleY = s }
             .drawWithContent {
                 drawContent()
                 val p = focusAnim.value
@@ -406,11 +512,16 @@ private fun EpisodeCard(item: Film, vm: CinemaViewModel, revision: Int, seriesTi
             .onFocusChanged { focused = it.isFocused }
             .clickable(remember { MutableInteractionSource() }, null, onClick = onClick)) {
             Box(Modifier.fillMaxSize().clip(RoundedCornerShape(radius)).background(Brand.Raised)) {
-                if (image.isNotBlank()) AsyncImage(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                if (image != null) key(image) {
+                    AsyncImage(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
+                        onError = { imageIndex++ })
+                }
+                Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(92.mx)
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .55f)))))
                 if (complete) Icon(Icons.Rounded.CheckCircle, "تمت المشاهدة", Modifier.align(Alignment.TopStart).padding(12.mx).size(28.mx), tint = Color.White)
                 if (duration.isNotBlank()) Box(Modifier.align(Alignment.BottomEnd).padding(12.mx)
                     .background(Color.Black.copy(alpha = .6f), RoundedCornerShape(6.mx)).padding(horizontal = 8.mx)) {
-                    Label(duration, 9, Color.White, lines = 1)
+                    Label(duration, 11, Color.White, lines = 1)
                 }
                 if (progress > 0f && !complete) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(6.mx).drawBehind {
                     drawRect(Color.White.copy(alpha = .2f))
@@ -421,7 +532,7 @@ private fun EpisodeCard(item: Film, vm: CinemaViewModel, revision: Int, seriesTi
             }
         }
         Column(Modifier.graphicsLayer { alpha = .7f + .3f * focusAnim.value }) {
-            Label("الحلقة ${item.episode}", 13, Color.White, true, lines = 1)
+            Label("الحلقة ${item.episode}", 15, Color.White, true, lines = 1)
             if (name.isNotBlank()) Label(name, 11, Brand.TextTertiary, lines = 1)
         }
     }

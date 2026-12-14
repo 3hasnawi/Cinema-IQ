@@ -78,6 +78,13 @@ val Muted = Brand.TextTertiary
 val Cairo = FontFamily(Font(R.font.cairo_regular, FontWeight.Normal), Font(R.font.cairo_semibold, FontWeight.SemiBold), Font(R.font.cairo_bold, FontWeight.Bold))
 
 /** App shell: shows the profile picker when several profiles exist, then runs one view model per profile. */
+internal val TvTypeface = FontFamily(
+    Font(R.font.kufi_regular, FontWeight.Normal),
+    Font(R.font.kufi_semibold, FontWeight.SemiBold),
+    Font(R.font.kufi_bold, FontWeight.Bold)
+)
+internal val LocalCinemaTypeface = staticCompositionLocalOf { Cairo }
+
 @Composable fun CinemaApp() {
     val context = LocalContext.current
     val cloudUid = com.cinemaplus.rebuilt.cloud.CloudAccount.uid
@@ -109,7 +116,7 @@ val Cairo = FontFamily(Font(R.font.cairo_regular, FontWeight.Normal), Font(R.fon
         return
     }
     val showingTvIntro = television && !introDone
-    // Lay out the destination beneath the film so its first frame is ready at the cut.
+    val opening = if (showingTvIntro) remember { TvOpening() } else null
     Box(Modifier.onPreviewKeyEvent { showingTvIntro && it.key != Key.Back }) {
         if (picking) {
             ProfilePicker(store) { chosen -> store.activeId = chosen.id; activeId = chosen.id; picking = false }
@@ -119,9 +126,11 @@ val Cairo = FontFamily(Font(R.font.cairo_regular, FontWeight.Normal), Font(R.fon
             com.cinemaplus.rebuilt.cloud.CloudLibraryEffect(cloudUid, vm)
             // Another profile may have signed the shared account in or out while this one was in the background.
             LaunchedEffect(vm, cloudProfilesRevision) { vm.refreshAccount(); vm.refreshProfile(); vm.syncWatchNext() }
-            CompositionLocalProvider(LocalProfileSwitch provides { picking = true }) { CinemaApp(vm, television, handleLaunchRequest = !showingTvIntro) }
+            CompositionLocalProvider(LocalProfileSwitch provides { picking = true }, LocalTvOpening provides opening) {
+                CinemaApp(vm, television, handleLaunchRequest = !showingTvIntro)
+            }
         }
-        if (showingTvIntro) TvLightSignature { introDone = true }
+        if (opening != null) TvLightSignature(opening) { introDone = true }
     }
 }
 
@@ -187,12 +196,12 @@ internal const val ExitWindowMillis = 2_500L
         }
     }
     val fonts = Typography().let { t -> t.copy(
-        headlineLarge = t.headlineLarge.copy(fontFamily = Cairo, fontWeight = FontWeight.Bold),
-        headlineMedium = t.headlineMedium.copy(fontFamily = Cairo, fontWeight = FontWeight.Bold),
-        titleLarge = t.titleLarge.copy(fontFamily = Cairo, fontWeight = FontWeight.Bold),
-        bodyLarge = t.bodyLarge.copy(fontFamily = Cairo), bodyMedium = t.bodyMedium.copy(fontFamily = Cairo),
-        labelLarge = t.labelLarge.copy(fontFamily = Cairo, fontWeight = FontWeight.SemiBold)) }
-    CompositionLocalProvider(LocalFilmTitle provides { film -> vm.withArtwork(film).displayTitle(vm.titleLanguage) }, LocalLayoutDirection provides LayoutDirection.Rtl, LocalTrailerMuted provides vm.trailerMuted,
+        headlineLarge = t.headlineLarge.copy(fontFamily = TvTypeface, fontWeight = FontWeight.Bold),
+        headlineMedium = t.headlineMedium.copy(fontFamily = TvTypeface, fontWeight = FontWeight.Bold),
+        titleLarge = t.titleLarge.copy(fontFamily = TvTypeface, fontWeight = FontWeight.Bold),
+        bodyLarge = t.bodyLarge.copy(fontFamily = TvTypeface), bodyMedium = t.bodyMedium.copy(fontFamily = TvTypeface),
+        labelLarge = t.labelLarge.copy(fontFamily = TvTypeface, fontWeight = FontWeight.SemiBold)) }
+    CompositionLocalProvider(LocalCinemaTypeface provides TvTypeface, LocalFilmTitle provides { film -> vm.withArtwork(film).displayTitle(vm.titleLanguage) }, LocalLayoutDirection provides LayoutDirection.Rtl, LocalTrailerMuted provides vm.trailerMuted,
         LocalTrailerPreviewEnabled provides vm.trailerPreview) {
         MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Ink, surface = Panel), typography = fonts) {
             TvTheme {
@@ -313,7 +322,7 @@ internal const val ExitWindowMillis = 2_500L
 }
 
 @Composable fun Label(text: String, size: Int = 14, color: Color = Color.White, bold: Boolean = false, modifier: Modifier = Modifier, lines: Int = Int.MAX_VALUE) {
-    Text(text, modifier, color = color, fontSize = size.sp, lineHeight = (size * 1.4).sp, fontFamily = Cairo,
+    Text(text, modifier, color = color, fontSize = size.sp, lineHeight = (size * 1.4).sp, fontFamily = LocalCinemaTypeface.current,
         style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
         fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal, maxLines = lines, overflow = TextOverflow.Ellipsis)
 }
