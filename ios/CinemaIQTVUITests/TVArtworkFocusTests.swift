@@ -33,7 +33,7 @@ final class TVArtworkFocusTests: XCTestCase {
         let attachment = XCTAttachment(screenshot: capture)
         attachment.name = "portrait-complete-hero-with-edge-markers"; attachment.lifetime = .keepAlways; add(attachment)
     }
-    func testDescriptionIsNotFocusableAndCircularActionsRestoreAfterReading() {
+    func testShortOverviewIsInlineAndActionsExcludeInfo() {
         expectFocus(element("tv.home.showcase")); remote.press(.select)
         let play = element("tv.detail.play"), overview = element("tv.detail.overview")
         expectFocus(play); XCTAssertTrue(overview.waitForExistence(timeout: 20))
@@ -44,10 +44,10 @@ final class TVArtworkFocusTests: XCTestCase {
         focus(trailer); XCTAssertEqual(trailer.frame.width, trailer.frame.height, accuracy: 2)
         XCTAssertLessThan(trailer.frame.width, 100)
         shot("detail-balanced-trailer-icon-and-unframed-description")
-        let storyText = overview.label
-        focus(list); focus(story); remote.press(.select)
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == %@", storyText)).firstMatch.waitForExistence(timeout: 10))
-        remote.press(.menu); expectFocus(story)
+        focus(list)
+        XCTAssertFalse(story.exists)
+        XCTAssertFalse(overview.label.isEmpty)
+        XCTAssertTrue(overview.isHittable)
         focus(play); remote.press(.menu); expectFocus(element("tv.home.showcase"))
     }
     private func coloredFraction(_ image: CGImage, y: CGFloat, pink: Bool) throws -> Double {

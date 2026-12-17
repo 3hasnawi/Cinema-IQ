@@ -63,6 +63,7 @@ struct TVRootView: View {
             }
         }
         .tabViewStyle(.sidebarAdaptable)
+        .cinemaProfileHeader()
         .background(TVTheme.ink.ignoresSafeArea())
         .disabled(router.popup != nil)
         .fullScreenCover(item: $player.selection) { selection in
@@ -83,5 +84,27 @@ struct TVRootView: View {
         NavigationStack(path: router.path(tab)) {
             content().navigationDestination(for: Media.self) { media in TVDetailView(initial: media) }
         }
+    }
+}
+
+private extension View {
+    @ViewBuilder func cinemaProfileHeader() -> some View {
+#if compiler(>=6.4)
+        if #available(tvOS 27, *) {
+            self.tabViewSidebarHeader {
+                HStack(spacing: 17) {
+                    Image(systemName: "person.crop.circle.fill")
+                        .font(.system(size: 56))
+                        .foregroundStyle(.white, TVTheme.accent.gradient)
+                    Text("Cinema IQ").font(.headline.bold())
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.bottom, 18)
+                .accessibilityLabel("الملف الشخصي")
+            }
+        } else { self }
+#else
+        self
+#endif
     }
 }

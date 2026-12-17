@@ -19,20 +19,24 @@ struct TVDetailView: View {
     @State private var omdb: OMDbInfo?
     /// TMDB: cast portraits, directors, IMDb ID, Arabic story and season dates.
     @State private var tmdb: TMDBWork?
+    @State private var brand: TVBranding?
+    @State private var similar: [Media] = []
     @State private var tmdbSeasons: [Int: TMDBSeason] = [:]
     /// OMDb's ratings and first-shown dates, by season.
     @State private var omdbSeasons: [Int: OMDbSeason] = [:]
     @State private var belowFold = false
-    @State private var showStory = false
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var previewActive = false
+    @State private var previewRequested = false
     @State private var trailerID: String?
     @State private var trailerUnavailable = false
     @State private var trailerMessage = ""
     @State private var trailerLoading = false
     @State private var trailerTask: Task<Void, Never>?
     @FocusState private var focus: DetailFocus?
-    @FocusState private var storyCloseFocused: Bool
 
-    enum DetailFocus: Hashable { case play, trailer, list, story, seasons }
+    enum DetailFocus: Hashable { case play, trailer, list, seasons }
 
     private var current: Media { media ?? initial }
     private var episodes: [Media] { seasons.first { $0.id == seasonID }?.episodes ?? [] }
@@ -42,7 +46,7 @@ struct TVDetailView: View {
         return PlayTarget.pick(seasons, library: library)
     }
     private var facts: [String] {
-        var values = DisplayFormat.facts(current, imdb: omdb?.imdbRating)
+        var values = DisplayFormat.facts(current, imdb: omdb?.imdbRating ?? brand?.imdbRating)
         if current.isSeries && !seasons.isEmpty { values.append(seasons.count == 1 ? "موسم واحد" : "\(seasons.count) مواسم") }
         if let rated = omdb?.rated, !rated.isEmpty, rated != "N/A" { values.append(rated) }
         return values
@@ -55,7 +59,8 @@ struct TVDetailView: View {
     /// The cast: TMDB's, with portraits; OMDb's names when TMDB has none.
     private var people: [TMDBPerson] {
         if let cast = tmdb?.cast, !cast.isEmpty { return cast }
-        return (omdb?.actors ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        let names = omdb?.actors.isEmpty == false ? omdb?.actors : brand?.cast?.joined(separator: ",")
+        return (names ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty && $0 != "N/A" }.enumerated().map { TMDBPerson(id: -1 - $0.offset, name: $0.element, photo: "") }
     }
     private var makers: (String, String) {
@@ -64,14 +69,22 @@ struct TVDetailView: View {
         return ("إخراج", omdb?.director ?? "")
     }
     private var artwork: String {
-        TVArtworkSelection.url(for: current, tmdb: tmdb, fallbackPoster: omdb?.largePoster ?? "")
+        if let wide = tmdb?.backdrop, !wide.isEmpty { return wide }
+        if let wide = brand?.wide, !wide.isEmpty { return wide }
+        return TVArtworkSelection.url(for: current, tmdb: tmdb, fallbackPoster: omdb?.largePoster ?? "")
     }
     private var seriesContext: Media? { current.isSeries || current.episode > 0 ? current : nil }
+
+    private var directTrailer: URL? { current.trailerURL ?? initial.trailerURL }
+    private var canPreview: Bool { !belowFold && phase == .active && router.popup == nil && player.selection == nil }
+    private var preview: URL? { canPreview && previewActive ? directTrailer : nil }
 
     var body: some View {
         GeometryReader { proxy in
             ZStack {
-                ShowcaseBackground(url: artwork, fallbackURL: TVArtworkSelection.providerFallback(for: current, excluding: artwork), belowFold: belowFold)
+                ShowcaseBackground(url: artwork, fallbackURL: TVArtworkSelection.providerFallback(for: current, excluding: artwork), belowFold: belowFold,
+                                   preview: preview, previewMuted: !previewRequested,
+                                   previewEnded: previewEnded)
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: 50) {
                         header
@@ -81,6 +94,11 @@ struct TVDetailView: View {
                             }
                         if !seasons.isEmpty { episodesSection }
                         if !people.isEmpty { castSection }
+                        if !similar.isEmpty {
+                            TVShelf(title: "أعمال مشابهة") {
+                                ForEach(similar) { PosterLockup(media: $0) }
+                            }
+                        }
                     }
                     .padding(.bottom, 80)
                 }
@@ -90,13 +108,31 @@ struct TVDetailView: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .defaultFocus($focus, .play)
-        .fullScreenCover(isPresented: $showStory, onDismiss: {
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(100))
-                focus = .story
+        .task {
+            let source = try? ContentSource.owner(of: initial.id)
+            let rows = router.collections.filter { row in
+                guard let first = row.items.first else { return false }
+                return (try? ContentSource.owner(of: first.id)) == source
             }
-        }) { storyPage.environment(\.layoutDirection, .rightToLeft) }
+            similar = TVSelection.similar(to: initial, in: rows)
+            if rows.isEmpty, let source, let home = try? await SourceClient().home(source), !Task.isCancelled {
+                similar = TVSelection.similar(to: initial, in: home)
+            }
+        }
         .task { await load() }
+        .task(id: initial.id) {
+            guard let match = await IMDbHeroPoster.lookup(initial), !Task.isCancelled, brand == nil else { return }
+            let value = await TVBranding.fetch(id: match.id, series: initial.isSeries || initial.episode > 0)
+            if brand == nil, !Task.isCancelled { brand = value }
+        }
+        .task(id: !reduceMotion && canPreview ? directTrailer : nil) {
+            guard !reduceMotion, canPreview, directTrailer != nil else { return }
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            if !Task.isCancelled { previewActive = true }
+        }
+        .onChange(of: canPreview) { _, allowed in
+            if !allowed { finishPreview() }
+        }
         .onChange(of: current.id) { _, _ in
             trailerTask?.cancel(); trailerTask = nil; trailerID = nil; trailerLoading = false
         }
@@ -117,21 +153,31 @@ struct TVDetailView: View {
 
     // MARK: Above the fold
 
+    private var overview: some View {
+        Text(story).font(.callout).foregroundStyle(.white.opacity(0.85))
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("tv.detail.overview")
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 24) {
-            Text(current.title)
-                .font(.system(size: 76, weight: .bold))
-                .lineLimit(2).minimumScaleFactor(0.7)
-                .frame(maxWidth: 1250, alignment: .leading)
-                .accessibilityIdentifier("tv.detail.title")
             Spacer(minLength: 0)
+            TVTitleMark(title: current.title, logo: brand?.mark ?? "")
+                .accessibilityIdentifier("tv.detail.title")
             if let error { Text(error).font(.callout).foregroundStyle(.red) }
             FactsLine(facts: facts)
             if !story.isEmpty {
-                Text(story).font(.callout).foregroundStyle(.white.opacity(0.85))
-                    .lineLimit(4).multilineTextAlignment(.leading)
-                    .frame(maxWidth: 1000, alignment: .leading)
-                    .focusable(false).accessibilityIdentifier("tv.detail.overview")
+                ViewThatFits(in: .vertical) {
+                    overview.focusable(false)
+                    ScrollView(.vertical) { overview }
+                        .frame(height: 195)
+                        .focusable().focusEffectDisabled()
+                        .accessibilityLabel("وصف العمل")
+                }
+                .frame(maxWidth: 1000, maxHeight: 195, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 22) {
                 Button { if let target { player.play(target, queue: target.episode > 0 ? queue : [], series: seriesContext) } } label: {
@@ -145,7 +191,7 @@ struct TVDetailView: View {
                         else { Image(systemName: "play.rectangle.fill").font(.system(size: 28, weight: .semibold)) }
                     }.frame(width: 76, height: 76).contentShape(Circle())
                 }
-                .accessibilityLabel(trailerLoading ? "جارٍ البحث عن التريلر" : "عرض التريلر على YouTube")
+                .accessibilityLabel(trailerLoading ? "جارٍ البحث عن التريلر" : (previewRequested ? "إيقاف التريلر" : "عرض التريلر"))
                 .buttonStyle(TVCircleButtonStyle())
                 .focusEffectDisabled()
                 .accessibilityIdentifier("tv.detail.trailer")
@@ -159,15 +205,6 @@ struct TVDetailView: View {
                 .focusEffectDisabled()
                 .accessibilityIdentifier("tv.detail.list")
                 .focused($focus, equals: .list)
-                if !story.isEmpty {
-                    Button { showStory = true } label: {
-                        Image(systemName: "info").font(.system(size: 28, weight: .semibold))
-                            .frame(width: 76, height: 76).contentShape(Circle())
-                    }
-                    .buttonStyle(TVCircleButtonStyle()).focusEffectDisabled()
-                    .accessibilityLabel("قراءة الوصف كاملًا").accessibilityIdentifier("tv.detail.story")
-                    .focused($focus, equals: .story)
-                }
             }.focusSection()
             HStack(alignment: .top, spacing: 32) {
                 credit("بطولة", people.prefix(3).map(\.name).joined(separator: "، "))
@@ -180,7 +217,29 @@ struct TVDetailView: View {
         .padding(.top, 48)
     }
 
+    private func finishPreview() {
+        previewActive = false
+        previewRequested = false
+    }
+
+    private func previewEnded(_ completed: Bool) {
+        let requested = previewRequested
+        finishPreview()
+        if requested && !completed {
+            trailerMessage = "تعذّر تشغيل معاينة التريلر. جرّب مرة أخرى."
+            trailerUnavailable = true
+        }
+    }
+
     private func requestTrailer() {
+        if directTrailer != nil, canPreview {
+            if previewRequested { finishPreview() }
+            else {
+                previewRequested = true
+                previewActive = true
+            }
+            return
+        }
         guard let client = TVTrailers.client else {
             trailerMessage = "التريلر غير مفعّل في هذه النسخة."
             trailerUnavailable = true
@@ -225,30 +284,6 @@ struct TVDetailView: View {
                 Text(value).font(.caption).foregroundStyle(.white.opacity(0.85)).lineLimit(2)
             }
         }
-    }
-
-    private var storyPage: some View {
-        ZStack {
-            ShowcaseBackground(url: artwork, fallbackURL: TVArtworkSelection.providerFallback(for: current, excluding: artwork), belowFold: true)
-            VStack(spacing: 30) {
-                HStack {
-                    Text(current.title).font(.title2.bold())
-                    Spacer()
-                    Button { showStory = false } label: {
-                        Image(systemName: "xmark").font(.system(size: 28, weight: .semibold)).frame(width: 76, height: 76)
-                    }
-                    .buttonStyle(TVCircleButtonStyle()).focusEffectDisabled().focused($storyCloseFocused)
-                    .accessibilityLabel("إغلاق الوصف").accessibilityIdentifier("tv.detail.story.close")
-                }
-                ScrollView {
-                    Text(story).font(.body).multilineTextAlignment(.leading).frame(maxWidth: 1200)
-                        .focusable().focusEffectDisabled()
-                }
-            }
-            .padding(80)
-        }
-        .defaultFocus($storyCloseFocused, true)
-        .onExitCommand { showStory = false }
     }
 
     // MARK: Below the fold
@@ -380,6 +415,10 @@ struct TVDetailView: View {
             guard !Task.isCancelled, current.id == detail.id else { return }
             if omdb == nil { omdb = foundOMDb }
             if tmdb == nil { tmdb = foundTMDB }
+            if let id = [foundTMDB?.imdbID, foundOMDb?.imdbID].compactMap({ $0 }).first(where: { !$0.isEmpty }),
+               brand?.imdb_id != id {
+                if let value = await TVBranding.fetch(id: id, series: detail.isSeries || detail.episode > 0), !Task.isCancelled { brand = value }
+            }
         } catch is CancellationError {
         } catch {
             self.error = error.localizedDescription
@@ -419,8 +458,17 @@ struct EpisodeLockup: View {
                 .hoverEffect(.highlight)
                 .containerRelativeFrame(.horizontal, count: 4, spacing: 40, alignment: .leading)
             VStack(alignment: .leading, spacing: 3) {
-                Text("الحلقة \(episode.episode)").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
-                Text(name.isEmpty ? "الحلقة \(episode.episode)" : name).font(.caption).lineLimit(1)
+                HStack(spacing: 12) {
+                    Text("الحلقة \(episode.episode)")
+                    if let watch = library.progress[episode.id] {
+                        if watch.completed {
+                            Text("تمت المشاهدة")
+                        } else if watch.seconds > 0, watch.duration > watch.seconds, watch.duration.isFinite {
+                            Text("متبقي \(Int(ceil((watch.duration - watch.seconds) / 60))) د")
+                        }
+                    }
+                }.font(.caption2.weight(.bold)).foregroundStyle(.secondary).lineLimit(1)
+                if !name.isEmpty { Text(name).font(.caption).lineLimit(1) }
                 Text([DisplayFormat.duration(episode.duration), rating.map { "IMDb \($0)" } ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
                     .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 let date = AirDate.display(aired)
