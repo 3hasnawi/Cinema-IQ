@@ -14,8 +14,24 @@ struct TVPauseInformation: View {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.joined(separator: "، ")
     }
 
+    private var story: String {
+        if !media.overview.isEmpty { return media.overview }
+        if let plot = info?.plot, !plot.isEmpty, plot != "N/A" { return plot }
+        return series?.overview ?? ""
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 17) {
+        VStack(alignment: .leading, spacing: 15) {
+            Text(series?.title ?? media.title)
+                .font(.system(size: 64, weight: .bold))
+                .lineLimit(2).minimumScaleFactor(0.72)
+                .accessibilityIdentifier("tv.player.pausedTitle")
+            if media.episode > 0 {
+                Text([media.subtitle, media.episodeTitle].filter { !$0.isEmpty }.joined(separator: " — "))
+                    .font(.system(size: 30, weight: .semibold)).lineLimit(1)
+            }
+
+            FactsLine(facts: DisplayFormat.facts(series ?? media, imdb: info?.imdbRating))
             HStack(spacing: 14) {
                 Image(systemName: "pause.fill").foregroundStyle(TVTheme.accent)
                 Text("إيقاف مؤقت")
@@ -29,18 +45,9 @@ struct TVPauseInformation: View {
                 }
             }
             .font(.system(size: 25, weight: .semibold)).foregroundStyle(.white.opacity(0.85))
-            Text(series?.title ?? media.title)
-                .font(.system(size: 60, weight: .bold))
-                .lineLimit(2).minimumScaleFactor(0.72)
-                .accessibilityIdentifier("tv.player.pausedTitle")
-            if media.episode > 0 {
-                Text([media.subtitle, media.episodeTitle].filter { !$0.isEmpty }.joined(separator: " — "))
-                    .font(.system(size: 32, weight: .semibold)).lineLimit(1)
-            }
-            FactsLine(facts: DisplayFormat.facts(media, imdb: info?.imdbRating))
-            if !media.overview.isEmpty {
-                Text(media.overview).font(.system(size: 30)).lineSpacing(5)
-                    .foregroundStyle(.white.opacity(0.9)).lineLimit(3)
+            if !story.isEmpty {
+                Text(story).font(.system(size: 28)).lineSpacing(4)
+                    .foregroundStyle(.white.opacity(0.94)).lineLimit(2)
                     .accessibilityIdentifier("tv.player.pausedOverview")
             }
             if !cast.isEmpty {
@@ -52,16 +59,11 @@ struct TVPauseInformation: View {
             }
         }
         .foregroundStyle(.white)
+        .shadow(color: .black.opacity(0.9), radius: 3, y: 2)
+        .shadow(color: .black.opacity(0.65), radius: 12, y: 3)
         .frame(maxWidth: 890, alignment: .leading)
         .padding(.top, 84).padding(.horizontal, 94)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background {
-            LinearGradient(colors: [.black.opacity(0.86), .black.opacity(0.54), .clear],
-                           startPoint: .leading, endPoint: .trailing)
-                .mask(LinearGradient(stops: [.init(color: .black, location: 0.46),
-                                             .init(color: .clear, location: 0.78)],
-                                     startPoint: .top, endPoint: .bottom))
-        }
         .environment(\.layoutDirection, .rightToLeft)
         .ignoresSafeArea()
     }
