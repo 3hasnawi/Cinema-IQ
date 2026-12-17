@@ -70,7 +70,8 @@ struct TVHomeView: View {
             let candidates = artwork
             ZStack {
                 ShowcaseBackground(url: candidates.first ?? "", fallbackURL: candidates.dropFirst().first ?? "",
-                                   belowFold: belowFold, preview: preview, remaining: Array(candidates.dropFirst(2)))
+                                   belowFold: belowFold, preview: preview, remaining: Array(candidates.dropFirst(2)),
+                                   previewEnded: { _ in previewID = "" })
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: 18) {
                         TVFeaturedHero(media: presentation, info: currentHeroInfo, branding: brand, count: featured.count, index: heroIndex,

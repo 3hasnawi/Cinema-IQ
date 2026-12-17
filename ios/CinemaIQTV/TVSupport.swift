@@ -4,12 +4,12 @@ import CinemaCore
 /// Apple TV surfaces: a quiet slate gradient under artwork; Cinema iQ's orange for progress.
 enum TVTheme {
     static let ink = LinearGradient(colors: [
-        Color(red: 0.038, green: 0.044, blue: 0.059),
-        Color.black,
-        Color.black
+        Color(red: 0.19, green: 0.24, blue: 0.33),
+        Color(red: 0.11, green: 0.15, blue: 0.22),
+        Color(red: 0.07, green: 0.09, blue: 0.14)
     ], startPoint: .topTrailing, endPoint: .bottomLeading)
-    static let panel = Color(white: 0.13)
-    static let raised = Color(white: 0.2)
+    static let panel = Color(red: 0.17, green: 0.20, blue: 0.27)
+    static let raised = Color(red: 0.24, green: 0.28, blue: 0.36)
     static let accent = Color(red: 1, green: 0x8A / 255, blue: 0x2B / 255)
     static let muted = Color.white.opacity(0.62)
 }
@@ -296,24 +296,26 @@ struct ShowcaseBackground: View {
     let belowFold: Bool
     var preview: URL?
     var remaining: [String] = []
+    var previewMuted = true
+    var previewEnded: (Bool) -> Void = { _ in }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         ZStack {
             TVTheme.ink
             TVHeroArtwork(url: url, fallbackURL: fallbackURL, remaining: remaining)
             if let preview {
-                TVMutedPreview(url: preview).id(preview).allowsHitTesting(false).accessibilityHidden(true)
+                TVMutedPreview(url: preview, muted: previewMuted, onFinished: previewEnded).id(preview).allowsHitTesting(false).accessibilityHidden(true)
             }
             // Physical right edge: titles are RTL even when the device's system language is English.
             LinearGradient(stops: [
-                .init(color: .black.opacity(0.82), location: 0),
-                .init(color: .black.opacity(0.48), location: 0.45),
+                .init(color: .black.opacity(0.72), location: 0),
+                .init(color: .black.opacity(0.34), location: 0.45),
                 .init(color: .clear, location: 1)
             ], startPoint: UnitPoint(x: 1, y: 0.5), endPoint: UnitPoint(x: 0.12, y: 0.5))
             .environment(\.layoutDirection, .leftToRight)
-            LinearGradient(colors: [.black.opacity(0.87), .black.opacity(0.29), .clear], startPoint: .bottom, endPoint: .center)
+            LinearGradient(colors: [.black.opacity(0.69), .black.opacity(0.20), .clear], startPoint: .bottom, endPoint: .center)
             Rectangle().fill(.regularMaterial).opacity(belowFold ? 1 : 0)
-            Color.black.opacity(belowFold ? 0.65 : 0)
+            TVTheme.ink.opacity(belowFold ? 0.57 : 0)
         }
         .ignoresSafeArea()
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: belowFold)

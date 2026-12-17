@@ -163,28 +163,72 @@ struct TVTitleMark: View {
     }
 }
 
-private final class TVPreviewSurface: UIView {
-    override class var layerClass: AnyClass { AVPlayerLayer.self }
-    var video: AVPlayerLayer { layer as! AVPlayerLayer }
+/// Leave the artwork visible until AVPlayer has actually decoded a frame.
+struct TVMutedPreview: View {
+    let url: URL
+    let muted: Bool
+    let onFinished: (Bool) -> Void
+    @State private var player: AVPlayer?
+
+    var body: some View {
+        ZStack {
+            if let player { TVPreviewSurface(player: player) }
+        }
+        .onChange(of: muted) { _, value in player?.isMuted = value }
+        .task(id: url) {
+            let preview = AVPlayer(url: url)
+            preview.isMuted = muted
+            preview.preventsDisplaySleepDuringVideoPlayback = false
+            player = preview
+            preview.play()
+            defer {
+                preview.pause()
+                preview.replaceCurrentItem(with: nil)
+            }
+            var lastProgress = Date.now
+            var position = 0.0
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+                guard !Task.isCancelled else { return }
+                let time = preview.currentTime().seconds
+                if time.isFinite, time > position {
+                    position = time
+                    lastProgress = .now
+                }
+                let reachedEnd = preview.currentItem.map { item in
+                    item.duration.seconds.isFinite && item.duration.seconds > 0 &&
+                        position >= item.duration.seconds - 0.05
+                } ?? false
+                if reachedEnd || preview.currentItem?.status == .failed || Date.now.timeIntervalSince(lastProgress) >= 8 {
+                    player = nil
+                    onFinished(reachedEnd)
+                    return
+                }
+            }
+        }
+    }
 }
 
-struct TVMutedPreview: UIViewRepresentable {
-    let url: URL
-    func makeUIView(context: Context) -> UIView {
-        let view = TVPreviewSurface()
-        let player = AVPlayer(url: url)
-        player.isMuted = true
-        player.preventsDisplaySleepDuringVideoPlayback = false
-        view.video.videoGravity = .resizeAspect
+private struct TVPreviewSurface: UIViewRepresentable {
+    let player: AVPlayer
+
+    final class Surface: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+        var video: AVPlayerLayer { layer as! AVPlayerLayer }
+    }
+
+    func makeUIView(context: Context) -> Surface {
+        let view = Surface()
+        view.isUserInteractionEnabled = false
+        view.video.videoGravity = .resizeAspectFill
         view.video.player = player
-        player.play()
         return view
     }
-    func updateUIView(_ view: UIView, context: Context) {}
-    static func dismantleUIView(_ view: UIView, coordinator: ()) {
-        guard let layer = view.layer as? AVPlayerLayer else { return }
-        layer.player?.pause()
-        layer.player = nil
+
+    func updateUIView(_ view: Surface, context: Context) { view.video.player = player }
+
+    static func dismantleUIView(_ view: Surface, coordinator: ()) {
+        view.video.player = nil
     }
 }
 

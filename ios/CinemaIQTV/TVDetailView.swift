@@ -25,6 +25,10 @@ struct TVDetailView: View {
     /// OMDb's ratings and first-shown dates, by season.
     @State private var omdbSeasons: [Int: OMDbSeason] = [:]
     @State private var belowFold = false
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var previewActive = false
+    @State private var previewRequested = false
     @State private var trailerID: String?
     @State private var trailerUnavailable = false
     @State private var trailerMessage = ""
@@ -71,10 +75,16 @@ struct TVDetailView: View {
     }
     private var seriesContext: Media? { current.isSeries || current.episode > 0 ? current : nil }
 
+    private var directTrailer: URL? { current.trailerURL ?? initial.trailerURL }
+    private var canPreview: Bool { !belowFold && phase == .active && router.popup == nil && player.selection == nil }
+    private var preview: URL? { canPreview && previewActive ? directTrailer : nil }
+
     var body: some View {
         GeometryReader { proxy in
             ZStack {
-                ShowcaseBackground(url: artwork, fallbackURL: TVArtworkSelection.providerFallback(for: current, excluding: artwork), belowFold: belowFold)
+                ShowcaseBackground(url: artwork, fallbackURL: TVArtworkSelection.providerFallback(for: current, excluding: artwork), belowFold: belowFold,
+                                   preview: preview, previewMuted: !previewRequested,
+                                   previewEnded: previewEnded)
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: 50) {
                         header
@@ -114,6 +124,14 @@ struct TVDetailView: View {
             guard let match = await IMDbHeroPoster.lookup(initial), !Task.isCancelled, brand == nil else { return }
             let value = await TVBranding.fetch(id: match.id, series: initial.isSeries || initial.episode > 0)
             if brand == nil, !Task.isCancelled { brand = value }
+        }
+        .task(id: !reduceMotion && canPreview ? directTrailer : nil) {
+            guard !reduceMotion, canPreview, directTrailer != nil else { return }
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            if !Task.isCancelled { previewActive = true }
+        }
+        .onChange(of: canPreview) { _, allowed in
+            if !allowed { finishPreview() }
         }
         .onChange(of: current.id) { _, _ in
             trailerTask?.cancel(); trailerTask = nil; trailerID = nil; trailerLoading = false
@@ -173,7 +191,7 @@ struct TVDetailView: View {
                         else { Image(systemName: "play.rectangle.fill").font(.system(size: 28, weight: .semibold)) }
                     }.frame(width: 76, height: 76).contentShape(Circle())
                 }
-                .accessibilityLabel(trailerLoading ? "جارٍ البحث عن التريلر" : "عرض التريلر على YouTube")
+                .accessibilityLabel(trailerLoading ? "جارٍ البحث عن التريلر" : (previewRequested ? "إيقاف التريلر" : "عرض التريلر"))
                 .buttonStyle(TVCircleButtonStyle())
                 .focusEffectDisabled()
                 .accessibilityIdentifier("tv.detail.trailer")
@@ -199,7 +217,29 @@ struct TVDetailView: View {
         .padding(.top, 48)
     }
 
+    private func finishPreview() {
+        previewActive = false
+        previewRequested = false
+    }
+
+    private func previewEnded(_ completed: Bool) {
+        let requested = previewRequested
+        finishPreview()
+        if requested && !completed {
+            trailerMessage = "تعذّر تشغيل معاينة التريلر. جرّب مرة أخرى."
+            trailerUnavailable = true
+        }
+    }
+
     private func requestTrailer() {
+        if directTrailer != nil, canPreview {
+            if previewRequested { finishPreview() }
+            else {
+                previewRequested = true
+                previewActive = true
+            }
+            return
+        }
         guard let client = TVTrailers.client else {
             trailerMessage = "التريلر غير مفعّل في هذه النسخة."
             trailerUnavailable = true
