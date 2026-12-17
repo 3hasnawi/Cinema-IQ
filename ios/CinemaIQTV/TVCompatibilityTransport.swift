@@ -1,9 +1,24 @@
 import SwiftUI
+import AVFoundation
 
-/// Movie-only controls when AVKit cannot decode the asset. Match the original movie layout, not live TV.
+/// Movie-only controls when AVKit cannot decode the asset.
 struct TVCompatibilityTransport<Options: View>: View {
     @ObservedObject var controller: PlaybackController
     let close: () -> Void
+    let title: String
+    let previewURL: URL?
+    @State private var seekTime: Double?
+    @State private var preview: UIImage?
+    @State private var seekRevision = 0
+
+    private func jump(_ delta: Double) {
+        controller.skip(delta)
+        interaction += 1
+        controls = true
+        preview = nil
+        seekTime = controller.position
+        seekRevision += 1
+    }
     var actionTitle: String? = nil
     var contextualAction: () -> Void = {}
     @ViewBuilder let options: (FocusState<String?>.Binding) -> Options
@@ -27,8 +42,8 @@ struct TVCompatibilityTransport<Options: View>: View {
                 .accessibilityIdentifier("tv.compatibility.surface")
                 .onMoveCommand { direction in
                     switch direction {
-                    case .left: controller.skip(-10); controls = true; interaction += 1
-                    case .right: controller.skip(10); controls = true; interaction += 1
+                    case .left: jump(-10)
+                    case .right: jump(10)
                     case .up: reveal("quality")
                     case .down: reveal("timeline")
                     default: break
@@ -37,6 +52,10 @@ struct TVCompatibilityTransport<Options: View>: View {
             if controls || !controller.playing {
                 VStack(spacing: 18) {
                     HStack(spacing: 22) {
+                        if controller.playing {
+                            Text(title).font(.headline).lineLimit(1).truncationMode(.tail)
+                                .environment(\.layoutDirection, .rightToLeft)
+                        }
                         Spacer()
                         if let actionTitle {
                             Button(actionTitle, action: contextualAction).focused($focus, equals: "action")
@@ -50,9 +69,9 @@ struct TVCompatibilityTransport<Options: View>: View {
                             let fraction = controller.duration > 0 ? min(1, max(0, controller.position / controller.duration)) : 0
                             ZStack(alignment: .leading) {
                                 Capsule().fill(.white.opacity(0.25))
-                                Capsule().fill(.white).frame(width: geometry.size.width * fraction)
+                                Capsule().fill(TVTheme.accent).frame(width: geometry.size.width * fraction)
                                 Circle().fill(.white).frame(width: focus == "timeline" ? 16 : 10, height: focus == "timeline" ? 16 : 10)
-                                    .offset(x: max(0, geometry.size.width * fraction - 5))
+                                    .offset(x: max(0, (geometry.size.width - (focus == "timeline" ? 16 : 10)) * fraction))
                             }.frame(height: focus == "timeline" ? 8 : 5).frame(maxHeight: .infinity)
                         }.frame(height: 30).contentShape(Rectangle())
                     }
@@ -61,8 +80,8 @@ struct TVCompatibilityTransport<Options: View>: View {
                     .accessibilityIdentifier("tv.movie.compatibility.timeline")
                     .onMoveCommand { direction in
                         switch direction {
-                        case .left: controller.skip(-10); interaction += 1
-                        case .right: controller.skip(10); interaction += 1
+                        case .left: jump(-10)
+                        case .right: jump(10)
                         case .up: reveal("quality")
                         case .down: reveal("play")
                         default: break
@@ -70,23 +89,63 @@ struct TVCompatibilityTransport<Options: View>: View {
                     }
                     HStack(spacing: 14) {
                         Text(clock(controller.position))
+                        Spacer()
+                        jumpButton(-10)
                         Button { controller.togglePlay(); interaction += 1 } label: {
                             Image(systemName: controller.playing ? "pause.fill" : "play.fill")
-                                .font(.system(size: 20)).frame(width: 40, height: 40)
+                                .font(.system(size: 20)).frame(width: 58, height: 58)
                         }
                         .buttonStyle(TVCircleButtonStyle()).focused($focus, equals: "play")
                         .accessibilityLabel(controller.playing ? "إيقاف مؤقت" : "تشغيل")
                         .accessibilityIdentifier("tv.compatibility.play")
+                        jumpButton(10)
                         Spacer()
                         Text("−" + clock(max(0, controller.duration - controller.position)))
                     }.font(.system(size: 24, weight: .medium)).monospacedDigit()
                 }
                 .environment(\.layoutDirection, .leftToRight)
-                .padding(.horizontal, 80).padding(.bottom, 80)
+                .padding(.horizontal, 38).padding(.vertical, 22)
+                .background(.black.opacity(0.48), in: RoundedRectangle(cornerRadius: 40))
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 40))
+                .overlay { RoundedRectangle(cornerRadius: 40).stroke(.white.opacity(0.17)) }
+                .overlay(alignment: .top) {
+                    if let seekTime {
+                        VStack(spacing: 8) {
+                            if let preview {
+                                Image(uiImage: preview).resizable().scaledToFit()
+                                    .frame(width: 256, height: 144).clipShape(RoundedRectangle(cornerRadius: 12))
+                            }
+                            Text(clock(seekTime)).font(.caption.bold()).monospacedDigit()
+                        }
+                        .padding(12).background(.black.opacity(0.86), in: RoundedRectangle(cornerRadius: 20))
+                        .alignmentGuide(.top) { $0[.bottom] + 16 }
+                        .allowsHitTesting(false)
+                    }
+                }
+                .padding(.horizontal, 82).padding(.bottom, 56)
                 .transition(.opacity)
             }
         }
         .ignoresSafeArea()
+        .task(id: seekRevision) {
+            guard let seekTime else { return }
+            defer { if !Task.isCancelled { self.seekTime = nil; preview = nil } }
+            do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+            if let previewURL {
+                let generator = AVAssetImageGenerator(asset: AVURLAsset(url: previewURL))
+                generator.maximumSize = CGSize(width: 384, height: 216)
+                generator.appliesPreferredTrackTransform = true
+                // Cancel outstanding frame extraction when the remote moves again or the HUD times out.
+                let worker = Task { @MainActor in
+                    if let frame = try? await generator.image(at: CMTime(seconds: seekTime, preferredTimescale: 600)),
+                       !Task.isCancelled { preview = UIImage(cgImage: frame.image) }
+                }
+                defer { worker.cancel(); generator.cancelAllCGImageGeneration() }
+                try? await Task.sleep(for: .milliseconds(1650))
+            } else {
+                try? await Task.sleep(for: .milliseconds(1200))
+            }
+        }
         .focusScope(focusScope)
         .defaultFocus($focus, "surface")
         .task {
@@ -96,12 +155,25 @@ struct TVCompatibilityTransport<Options: View>: View {
         }
         .onPlayPauseCommand { controller.togglePlay(); controls = true; interaction += 1 }
         .onExitCommand { if controls && focus != "surface" { controls = false; focus = "surface" } else { close() } }
-        .onChange(of: actionTitle) { if actionTitle == nil && focus == "action" { focus = "surface" } }
+        .onChange(of: actionTitle) { _, title in
+            if title != nil { controls = true; interaction += 1 }
+            else if focus == "action" { focus = "surface" }
+        }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: controls)
         .task(id: "\(controller.playing)|\(focus ?? "")|\(interaction)") {
             guard controller.playing, focus == "surface" else { return }
             do { try await Task.sleep(for: .seconds(5)) } catch { return }; controls = false
         }
+    }
+
+    private func jumpButton(_ delta: Double) -> some View {
+        Button { jump(delta) } label: {
+            Image(systemName: delta < 0 ? "gobackward.10" : "goforward.10")
+                .frame(width: 58, height: 58)
+        }.buttonStyle(TVCircleButtonStyle())
+            .focused($focus, equals: delta < 0 ? "rewind" : "forward")
+            .accessibilityIdentifier(delta < 0 ? "tv.movie.rewind" : "tv.movie.forward")
+            .accessibilityLabel(delta < 0 ? "رجوع عشر ثوانٍ" : "تقديم عشر ثوانٍ")
     }
 
     private func clock(_ seconds: Double) -> String {
