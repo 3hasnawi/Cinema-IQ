@@ -1,0 +1,20 @@
+<?xml version="1.0" standalone="yes"?><!-- sparkle-sign-warning:
+IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+    <channel>
+        <title>Cinema iQ</title>
+        <sparkle:bundleIdentifier>com.cinemaplus.rebuilt.mac</sparkle:bundleIdentifier>
+        <item>
+            <title>1.0.1</title>
+            <pubDate>Tue, 15 Dec 2026 21:55:55 +0300</pubDate>
+            <sparkle:version>3</sparkle:version>
+            <sparkle:shortVersionString>1.0.1</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <enclosure url="https://github.com/3hasnawi/Cinema-IQ/releases/download/macos-1.0.1/Cinema-iQ-1.0.1-arm64.dmg" length="3219102" type="application/octet-stream" sparkle:edSignature="fha5EmUufQGtCh8j1X57pwbdSksF34mGaXMW93UTc09z2KNJx/Kam6Fw/Lwmis1djFiQweF9No/R0gmlFKYlAw=="></enclosure>
+        </item>
+    </channel>
+</rss><!-- sparkle-signatures:
+edSignature: WeMB4+FriPO8sg1QRaBBbffAm4QOWuGTORKfkVreBTaeaI4UgWWHTpuSkPVYuA+aZ1VZxiRkChv6UTiV8gB6AA==
+length: 1222
+-->

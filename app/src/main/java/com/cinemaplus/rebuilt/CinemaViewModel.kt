@@ -136,7 +136,7 @@ class CinemaViewModel(app: Application) : AndroidViewModel(app) {
     var titleLanguage by mutableStateOf(library.titleLanguage)
     fun chooseTitleLanguage(value: TitleLanguage) { titleLanguage = value; library.titleLanguage = value }
     var quality by mutableStateOf(library.quality)
-    var trailerMuted by mutableStateOf(library.trailerMuted)
+    var trailerMuted by mutableStateOf(library.trailerMutedFor(com.cinemaplus.rebuilt.ui.mobile.usesTelevisionInterface(app)))
     fun chooseTrailerMuted(value: Boolean) { trailerMuted = value; library.trailerMuted = value }
     var sceneFilter by mutableStateOf(library.sceneFilter)
     fun chooseSceneFilter(value: Boolean) { sceneFilter = value; library.sceneFilter = value }
@@ -150,6 +150,7 @@ class CinemaViewModel(app: Application) : AndroidViewModel(app) {
     val artworkFromTmdb: Boolean get() = tmdb.enabled
     private val artwork = mutableStateMapOf<String, ArtworkMatch>()
     /** The film with TMDB artwork laid over the source's, when TMDB has a reliable match. Observable. */
+    internal val artworkCount get() = artwork.size
     fun withArtwork(film: Film): Film {
         val match = artwork[film.id] ?: return film
         return film.copy(backdrop = match.backdrop.ifBlank { film.backdrop }, poster = match.poster.ifBlank { film.poster },
@@ -184,6 +185,95 @@ class CinemaViewModel(app: Application) : AndroidViewModel(app) {
         descriptions[film.id] = text
         return text
     }
+    internal suspend fun tvArtwork(film: Film): TvHeroArt? {
+        if (film.id.startsWith("demo-")) return null
+        val parent = if (film.episode > 0 && film.seriesId.isNotBlank()) {
+            Film(film.seriesId, film.title, series = true)
+        } else film
+        val id = parent.artworkIMDbId.ifBlank {
+            try {
+                api.detail(parent).let { it.artworkIMDbId.ifBlank { tmdb.imdbId(it) } }
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { "" }
+        }
+        return TvHeroCatalog.load(id, parent.series)
+    }
+
+    private val tvTrending = TvTrending(api, app.cacheDir)
+    private val heroFailures = app.getSharedPreferences("tv-hero-unavailable", android.content.Context.MODE_PRIVATE)
+
+    private fun recentlyUnavailable(id: String): Boolean {
+        val last = heroFailures.getLong(id, 0L)
+        return System.currentTimeMillis() - last in 0L..1_800_000L
+    }
+    private var trendSource by mutableStateOf<SourceChoice?>(null)
+    private var trendTime = 0L
+    private var trendJob: Job? = null
+    private var picks by mutableStateOf<List<TvPick>>(emptyList())
+    internal var loadingTrends by mutableStateOf(false)
+        private set
+    internal val awaitingHighlights get() = loadingTrends || trendSource != sourceChoice
+    internal val tvHighlights: List<Film> get() =
+        if (trendSource == sourceChoice) picks.map { it.film } else emptyList()
+
+    internal fun hideUnavailableHighlight(id: String) {
+        val failed = picks.firstOrNull { it.target.id == id } ?: return
+        val edit = heroFailures.edit()
+        heroFailures.all.keys.filterNot(::recentlyUnavailable).forEach { edit.remove(it) }
+        edit.putLong(failed.film.id, System.currentTimeMillis()).apply()
+        picks = picks.filterNot { it.target.id == id }
+    }
+
+    internal fun heroEpisode(film: Film) = picks.firstOrNull { it.film.id == film.id && film.series }?.target
+
+    internal fun loadTvHighlights(pool: List<Film>) {
+        val source = sourceChoice
+        val elapsed = android.os.SystemClock.elapsedRealtime() - trendTime
+        if (source == trendSource && (trendJob?.isActive == true || (picks.isNotEmpty() && elapsed < 1_800_000))) return
+        trendJob?.cancel()
+        trendSource = source
+        picks = emptyList()
+        loadingTrends = true
+        trendJob = viewModelScope.launch {
+            try {
+                val candidates = listOf(false, true).map { series ->
+                    async {
+                        var searches = 0
+                        tvTrending.chart(series).mapNotNull { entry ->
+                            val local = pool.firstOrNull { source.accepts(it.id) && entry.matches(it) }
+                            if (local != null && recentlyUnavailable(local.id)) return@mapNotNull null
+                            if (local == null && ++searches > 10) null else entry to local
+                        }.iterator()
+                    }
+                }.awaitAll()
+                withTimeoutOrNull(45_000) {
+                    while (picks.size < 8 && candidates.any { it.hasNext() }) {
+                        val batch = candidates.filter { it.hasNext() }.map { cursor ->
+                            async {
+                                val (entry, local) = cursor.next()
+                                tvTrending.pick(entry, local, source, quality) { seasons ->
+                                    ContinueWatching.resume(seasons, library::isCompleted, library::progress)
+                                }
+                            }
+                        }.awaitAll().filterNotNull()
+                        ensureActive()
+                        for (pick in batch) {
+                            if (recentlyUnavailable(pick.film.id)) continue
+                            if (picks.size == 8 || picks.any { it.film.id == pick.film.id ||
+                                    it.film.artworkIMDbId == pick.film.artworkIMDbId }) continue
+                            val other = candidates[if (pick.film.series) 0 else 1]
+                            if (picks.count { it.film.series == pick.film.series } < 4 || !other.hasNext()) {
+                                picks = picks + pick
+                            }
+                        }
+                    }
+                }
+                trendTime = android.os.SystemClock.elapsedRealtime()
+            } finally {
+                if (isActive) loadingTrends = false
+            }
+        }
+    }
+
     private val qualities = mutableMapOf<String, String>()
     /** Highest resolution the source actually offers for a movie; empty when unknown. Series have no single stream list. */
     suspend fun bestQuality(film: Film): String {
@@ -239,7 +329,37 @@ class CinemaViewModel(app: Application) : AndroidViewModel(app) {
     fun syncWatchNext() { viewModelScope.launch(Dispatchers.IO) { WatchNext.sync(getApplication(), library) } }
     init { library.demo = false; reload() }
     private val pageHistory = mutableListOf<Page>()
-    private val detailHistory = mutableListOf<Film>()
+    internal data class RelatedReturn(val movies: List<Film>, val focused: String)
+    private data class DetailEntry(val film: Film, val row: RelatedReturn?)
+    private val detailHistory = mutableListOf<DetailEntry>()
+    internal var relatedReturn: RelatedReturn? = null
+        private set
+
+    internal fun openRelated(movie: Film, row: List<Film>) {
+        openDetail(movie, RelatedReturn(row, movie.id))
+    }
+
+    internal suspend fun similarMovies(film: Film, genres: Set<String>, update: (List<Film>) -> Unit) {
+        if (film.series || genres.isEmpty() || film.id.startsWith("demo-")) return
+        val source = sourceChoice
+        val chart = similarMovieChart(film, genres, tvTrending.chart(false))
+        val pool = shelves.flatMap { it.films }.filter { source.accepts(it.id) && it.seriesId.isBlank() }
+        val matches = chart.mapNotNull { entry -> tvHighlights.firstOrNull(entry::matches) }.toMutableList()
+        if (matches.isNotEmpty()) update(matches.toList())
+        val pending = chart.filter { entry -> matches.none(entry::matches) }
+        withTimeoutOrNull(16_000) {
+            for (batch in pending.take(8).chunked(2)) {
+                val found = batch.map { entry ->
+                    async { tvTrending.pick(entry, pool.firstOrNull(entry::matches), source, quality) { null }?.film }
+                }.awaitAll().filterNotNull()
+                ensureActive()
+                if (sourceChoice != source || selected?.id != film.id) break
+                matches += found
+                if (found.isNotEmpty()) update(matches.toList())
+                if (matches.size >= 8) break
+            }
+        }
+    }
     fun navigate(to: Page) {
         if (to == page) return
         pageHistory.add(page)
@@ -373,16 +493,21 @@ class CinemaViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
     fun more() { if(!busy) { pageNumber++; reload(true) } }
-    fun open(film: Film) {
+    fun open(film: Film) = openDetail(film, null)
+
+    private fun openDetail(film: Film, row: RelatedReturn?) {
+        relatedReturn = null
         enrich(listOf(film))
-        selected?.takeIf { it.id != film.id }?.let { detailHistory.add(it) }
+        selected?.takeIf { it.id != film.id }?.let { detailHistory.add(DetailEntry(it, row)) }
         detailJob?.cancel(); detailsCredits = null; selected = film; seasons = emptyList(); seasonIndex = 0; detailError = null
         detailJob = viewModelScope.launch {
             detailBusy = true
             try {
                 if (film.id.startsWith("demo-")) { if(film.series) seasons = Demo.seasons(film) }
                 else {
-                    selected = api.detail(film)
+                    val detail = api.detail(film)
+                    selected = if (detail.artworkIMDbId.isBlank() && detail.id == film.id && detail.series == film.series)
+                        detail.copy(artworkIMDbId = film.artworkIMDbId) else detail
                     if (selected?.series == false && selected?.contentQuality.isNullOrBlank()) {
                         try {
                             val quality = availableQuality(api.streams(film.id))
@@ -447,11 +572,14 @@ class CinemaViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun closeDetail() { detailJob?.cancel(); selected = null; detailsCredits = null; detailHistory.clear() }
+    fun closeDetail() { detailJob?.cancel(); selected = null; detailsCredits = null; detailHistory.clear(); relatedReturn = null }
     fun backDetail() {
         val previous = detailHistory.removeLastOrNull()
         selected = null
-        if (previous == null) closeDetail() else open(previous)
+        if (previous == null) closeDetail() else {
+            open(previous.film)
+            relatedReturn = previous.row
+        }
     }
     fun play(film: Film) {
         val showId = film.seriesId.ifBlank {
@@ -482,7 +610,9 @@ class CinemaViewModel(app: Application) : AndroidViewModel(app) {
                     markers = sourceDetails.markers.withFallback(contextual.markers))
                 playing = if (VoduApi.owns(details.id) || DawwirliMapper.owns(details.id)) details else
                     details.copy(subtitles = subtitleResolver.resolve(details.subtitles))
-                streams = api.streams(film.id)
+                val renditions = api.streams(film.id)
+                val failed = picks.firstOrNull { it.target.id == film.id }?.unavailable.orEmpty()
+                streams = renditions.distinctBy { it.url }.sortedBy { it.resolution in failed }
                 if (streams.isEmpty()) playbackError = "لم يُرجع المصدر رابط تشغيل صالحًا لهذا العمل."
                 // Optional timings load after streams, with cancellation tied to this playback request.
                 if(streams.isNotEmpty() && (details.markers.introEndMs == 0L || details.markers.creditsStartMs == 0L)) launch intro@{

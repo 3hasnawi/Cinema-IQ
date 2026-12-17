@@ -1,0 +1,208 @@
+--- Sources/CinemaCore/CinemanaClient.swift
++++ Sources/CinemaCore/CinemanaClient.swift
+@@ -90,12 +90,59 @@
+               url.scheme == "https" else { return "" }
+         return url.absoluteString
+     }
++    private static func cast(_ value: Any?) -> [TMDBPerson] {
++        var seen = Set<Int>()
++        return rows(value).prefix(16).enumerated().compactMap { index, actor in
++            let name = DawwirliClient.text(actor, "name").trimmingCharacters(in: .whitespacesAndNewlines)
++            let number = Int(DawwirliClient.text(actor, "nb")) ?? 0
++            let id = number > 0 ? number : -1 - index
++            guard !name.isEmpty, seen.insert(id).inserted else { return nil }
++            for key in ["staff_img_medium_thumb", "staff_img", "staff_img_thumb"] {
++                let raw = DawwirliClient.text(actor, key)
++                guard let url = URL(string: image(raw)), url.user == nil, url.password == nil,
++                      SourceNetwork.belongs(url.host, to: "shabakaty.cc"),
++                      !url.path.lowercased().contains("not_available") else { continue }
++                return TMDBPerson(id: id, name: name, photo: url.absoluteString)
++            }
++            return TMDBPerson(id: id, name: name, photo: "")
++        }
++    }
++
++    private static func youtubeID(_ raw: String) -> String? {
++        guard let link = URLComponents(string: raw), link.scheme == "https",
++              let host = link.host?.lowercased(), link.user == nil, link.password == nil else { return nil }
++        let id: String?
++        switch host {
++        case "youtu.be": id = String(link.path.dropFirst())
++        case "youtube.com", "www.youtube.com", "m.youtube.com":
++            if link.path == "/watch" {
++                id = link.queryItems?.first(where: { $0.name == "v" })?.value
++            } else if link.path.hasPrefix("/embed/") {
++                id = String(link.path.dropFirst(7))
++            } else { return nil }
++        default: return nil
++        }
++        guard let id, YouTubeTrailer.appURL(videoID: id) != nil else { return nil }
++        return id
++    }
++
+     public static func items(_ value: Any?, series: Bool = false) -> [Media] {
+         rows(value).compactMap { row -> Media? in
+             let id = DawwirliClient.text(row, "nb", "videoId", "videoID", "id")
+             guard id.range(of: "^[1-9][0-9]*$", options: .regularExpression) != nil else { return nil }
+             let name = DawwirliClient.text(row, "ar_title", "en_title", "title", "name")
+             var media = Media(id: id, title: name.isEmpty ? "عمل \(id)" : name)
++            if let reference = URLComponents(string: DawwirliClient.text(row, "imdbUrlRef")),
++               reference.scheme?.lowercased() == "https",
++               ["imdb.com", "www.imdb.com", "m.imdb.com"].contains(reference.host?.lowercased() ?? ""),
++               reference.user == nil, reference.password == nil,
++               reference.path.range(of: "^/title/tt[0-9]{7,10}/?$", options: .regularExpression) != nil {
++                media.artworkIMDbID = reference.path.split(separator: "/").last.map(String.init)
++            }
++            media.catalogCast = cast(row["actorsInfo"])
++            let trailer = DawwirliClient.text(row, "trailer")
++            media.trailerURL = Media.preview(trailer)
++            media.youtubeTrailerID = youtubeID(trailer)
+             media.poster = image(DawwirliClient.text(row, "imgMediumThumbObjUrl", "imgThumbObjUrl", "imgObjUrl", "poster"))
+             media.backdrop = image(DawwirliClient.text(row, "imgObjUrl", "imgLargeThumbObjUrl", "imgMediumThumbObjUrl"))
+             media.overview = DawwirliClient.text(row, "ar_content", "ar_description", "description", "content", "en_content")
+--- Sources/CinemaCore/Media.swift
++++ Sources/CinemaCore/Media.swift
+@@ -5,6 +5,18 @@
+     public var title: String
+     public var poster = ""
+     public var backdrop = ""
++    /// Transient preview supplied by the catalog. Never persist signed trailer addresses.
++    public var trailerURL: URL?
++    public var youtubeTrailerID: String?
++    public var catalogCast: [TMDBPerson] = []
++    /// Catalog hint for the artwork lookup, never the provider's raw link or a synced field.
++    public var artworkIMDbID: String?
++    static func preview(_ value: String) -> URL? {
++        guard let url = URL(string: value), url.scheme?.lowercased() == "https",
++              url.host != nil, url.user == nil, url.password == nil,
++              ["m3u8", "mp4", "mov", "m4v"].contains(url.pathExtension.lowercased()) else { return nil }
++        return url
++    }
+     public var overview = ""
+     public var year = ""
+     public var duration = ""
+--- Sources/CinemaCore/IntroDB.swift
++++ Sources/CinemaCore/IntroDB.swift
+@@ -1,4 +1,5 @@
+ import Foundation
++import CoreFoundation
+ #if canImport(FoundationNetworking)
+ import FoundationNetworking
+ #endif
+@@ -38,9 +39,20 @@
+ public enum IntroDBParser {
+     /// An IntroDB `segments` answer; it must be for the same title (and season and episode) that was asked for.
+     public static func parse(_ data: Data, imdbID: String, season: Int, episode: Int, movie: Bool) -> SkipSegments {
++        validated(data, imdbID: imdbID, season: season, episode: episode, movie: movie) ?? SkipSegments()
++    }
++
++    /// A rejected response must not suppress a retry for six hours. A matching response can legitimately have no timings.
++    static func validated(_ data: Data, imdbID: String, season: Int, episode: Int, movie: Bool) -> SkipSegments? {
+         guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+-              object["imdb_id"] as? String == imdbID, (object["is_movie"] as? Bool ?? false) == movie else { return SkipSegments() }
+-        if !movie && (number(object["season"]) != Double(season) || number(object["episode"]) != Double(episode)) { return SkipSegments() }
++              object["imdb_id"] as? String == imdbID,
++              let flag = object["is_movie"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(),
++              flag.boolValue == movie else { return nil }
++        if let type = object["media_type"], type as? String != (movie ? "movie" : "tv") { return nil }
++        if !movie {
++            guard season > 0, episode > 0, number(object["season"]) == Double(season),
++                  number(object["episode"]) == Double(episode) else { return nil }
++        }
+         func segment(_ name: String) -> (Double, Double)? {
+             guard let part = object[name] as? [String: Any] else { return nil }
+             func edge(_ key: String) -> Double? {
+@@ -55,7 +67,7 @@
+         return SkipSegments(introStart: intro?.0, introEnd: intro?.1, creditsStart: segment("outro")?.0)
+     }
+     static func number(_ value: Any?) -> Double? {
+-        if let n = value as? NSNumber { return n.doubleValue }
++        if let n = value as? NSNumber { return CFGetTypeID(n) == CFBooleanGetTypeID() ? nil : n.doubleValue }
+         if let s = value as? String { return Double(s) }
+         return nil
+     }
+@@ -87,7 +99,9 @@
+         request.setValue("Cinema-iQ/IntroDB", forHTTPHeaderField: "User-Agent")
+         guard let reply = try? await URLSession.shared.data(for: request),
+               let status = (reply.1 as? HTTPURLResponse)?.statusCode, status == 200 || status == 404 else { return SkipSegments() }
+-        let found = status == 404 ? SkipSegments() : IntroDBParser.parse(reply.0, imdbID: imdbID, season: season, episode: episode, movie: movie)
++        guard let found = status == 404 ? SkipSegments() : IntroDBParser.validated(
++            reply.0, imdbID: imdbID, season: season, episode: episode, movie: movie
++        ) else { return SkipSegments() }
+         cache[key] = Entry(segments: found, at: Date())
+         if cache.count > 300 { for old in cache.sorted(by: { $0.value.at < $1.value.at }).prefix(cache.count - 300).map(\.key) { cache[old] = nil } }
+         if let cacheURL { try? JSONEncoder().encode(cache).write(to: cacheURL, options: .atomic) }
+--- /dev/null
++++ Sources/CinemaCore/IntroFade.swift
+@@ -0,0 +1,71 @@
++import Foundation
++
++/// A bounded refinement of a known opening, never an independent source of timings.
++public enum IntroFade {
++    static let step = 0.25
++    static let count = 23
++
++    // Each sample counts pixels above near-black in a 96 x 54 grayscale thumbnail.
++    // Require a sustained blackout followed by two lit samples. Short gaps between
++    // sparse title cards are common. Stop searching once a new full scene appears.
++    static func offset(_ samples: [Int]) -> Double? {
++        guard samples.count == count else { return nil }
++        var dark = 0
++        var sparse = samples[0] < 250
++        for (index, pixels) in samples.enumerated() {
++            if pixels <= 2 {
++                dark += 1
++                continue
++            }
++            if dark >= 4 {
++                guard index + 1 < samples.count, pixels >= 10, samples[index + 1] >= 10 else { return nil }
++                return Double(index - 1) * step
++            }
++            if dark > 0 && pixels >= 250 { return nil }
++            if sparse && pixels >= 250 { return nil }
++            if index >= 8 && !sparse { return nil }
++            if index > 0 && samples[index-1] < 250 && pixels < 250 { sparse = true }
++            dark = 0
++        }
++        return nil
++    }
++}
++
++#if canImport(AVFoundation) && canImport(CoreGraphics)
++import AVFoundation
++import CoreGraphics
++
++extension IntroFade {
++    public static func refinedEnd(url: URL, end: Double) async -> Double? {
++        guard end.isFinite, end > 0, ["mp4", "m4v", "mov"].contains(url.pathExtension.lowercased()) else { return nil }
++        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
++        generator.maximumSize = CGSize(width: 160, height: 90)
++        generator.requestedTimeToleranceBefore = .zero
++        generator.requestedTimeToleranceAfter = CMTime(seconds: 0.07, preferredTimescale: 600)
++        defer { generator.cancelAllCGImageGeneration() }
++        let times = (0..<count).map { CMTime(seconds: end + Double($0) * step, preferredTimescale: 600) }
++        var samples = [Int](repeating: -1, count: count)
++        for await result in generator.images(for: times) {
++            guard !Task.isCancelled, case let .success(requested, image, actual) = result,
++                  abs(actual.seconds - requested.seconds) < 0.1,
++                  let index = times.firstIndex(of: requested), let pixels = litPixels(image) else { return nil }
++            samples[index] = pixels
++        }
++        guard !samples.contains(-1), let adjustment = offset(samples) else { return nil }
++        return end + adjustment
++    }
++
++    private static func litPixels(_ image: CGImage) -> Int? {
++        let width = 96, height = 54
++        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
++                                      bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
++                                      bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
++        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
++        guard let data = context.data else { return nil }
++        return withExtendedLifetime(context) {
++            UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: width * height)
++                .reduce(0) { $0 + ($1 > 12 ? 1 : 0) }
++        }
++    }
++}
++#endif
