@@ -32,6 +32,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.draw.drawWithContent
@@ -224,6 +226,7 @@ fun FilmCard(
     onLongClick: (() -> Unit)? = null,
     /** Caption under the card is the title alone (home shelves). */
     titleOnly: Boolean = false,
+    homeArtwork: String = "",
     click: () -> Unit
 ) {
     val trailerEnabled = LocalTrailerPreviewEnabled.current
@@ -346,7 +349,13 @@ fun FilmCard(
                         })
                 }
                 Box(Modifier.fillMaxSize().graphicsLayer { alpha = 1f - trailerAlpha }) {
-                    if (image.isNotBlank()) AsyncImage(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    if (homeArtwork.isNotBlank() || image.isNotBlank()) {
+                        var failed by remember(homeArtwork, image) { mutableStateOf(false) }
+                        val source = if (failed || homeArtwork.isBlank()) image else homeArtwork
+                        AsyncImage(source, null, Modifier.fillMaxSize(),
+                            contentScale = if (wide || titleOnly) ContentScale.Fit else ContentScale.Crop,
+                            onError = { failed = true })
+                    }
                     else Icon(Icons.Rounded.PlayArrow, null, Modifier.align(Alignment.Center).size(40.dp), tint = Color.White.copy(alpha = .5f))
                 }
                 if (TrailerDebug && expanded && trailerStatus.isNotEmpty() && !trailerPlaying)
@@ -403,6 +412,7 @@ fun TvShelfRow(
     cardModifier: (Int) -> Modifier = { Modifier },
     preview: Boolean = true,
     titleOnly: Boolean = false,
+    loadHomeArt: Boolean = false,
     /** Distance of the first card and the title from the page edge. */
     inset: Dp = TvMetrics.EdgeInset,
     onCardLongClick: ((Film) -> Unit)? = null,
@@ -437,7 +447,17 @@ fun TvShelfRow(
                 horizontalArrangement = Arrangement.spacedBy(TvMetrics.CardGap),
                 modifier = Modifier.fillMaxWidth().tvRailFocusReturn(entryRequester).focusGroup().tvRailFocusReturn()) {
                 itemsIndexed(shelf.films, key = { _, film -> film.id }, contentType = { _, _ -> "film-card" }) { index, film ->
-                    FilmCard(film, vm.library.fraction(film.id), wide, width,
+                    // Avoid requesting every off-screen shelf during startup.
+                    var visited by remember(shelf.id, film.id) { mutableStateOf(false) }
+                    LaunchedEffect(loadHomeArt) { if (loadHomeArt) visited = true }
+                    val art = when {
+                        !visited -> ""
+                        shelf.id == "recent" -> rememberTvArt(vm, film).wide
+                        titleOnly && film.artworkIMDbId.isNotBlank() -> rememberTvArt(vm, film).poster
+                        else -> ""
+                    }
+                    FilmCard(vm.withArtwork(film), vm.library.fraction(film.id), wide, width,
+                        homeArtwork = art,
                         modifier = cardModifier(index),
                         requester = if (index == firstRequesterIndex) firstRequester else null,
                         preview = preview,
@@ -510,4 +530,19 @@ fun PosterGrid(
         }
     }
     }
+}
+
+@Composable
+internal fun TvTitleFacts(facts: List<String>, rating: String) {
+    (facts + rating).filter(String::isNotBlank).forEachIndexed { index, fact ->
+        if (index > 0) Label("•", 13, Brand.BorderStrong)
+        Label(fact, 16, if (fact == rating) Color(0xFFFFDA75) else Color.White, true, lines = 1)
+    }
+}
+
+@Composable
+internal fun TvSynopsis(description: String) {
+    Text(description, color = Color.White.copy(alpha = .86f), fontFamily = TvTypeface,
+        fontWeight = FontWeight.Normal, fontSize = 25.ms, lineHeight = 41.ms,
+        maxLines = 3, overflow = TextOverflow.Ellipsis)
 }

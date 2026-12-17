@@ -8,6 +8,7 @@ import org.json.JSONObject
 /** Film <-> JSON in the same shape the saved lists use, shared so both stay compatible. */
 object FilmJson {
     fun encode(f: Film): JSONObject = JSONObject().put("nb", f.id).put("ar_title", f.title)
+        .put("artworkIMDbId", f.artworkIMDbId)
         .put("imgMediumThumbObjUrl", f.poster).put("imgObjUrl", f.backdrop).put("year", f.year).put("stars", f.rating).put("imdbRating", f.imdbRating).put("originalLanguage", f.originalLanguage).put("en_title", f.enTitle).put("trailer", f.trailer)
         .put("originalTitle", f.originalTitle).put("contentQuality", f.contentQuality).put("edition", f.edition).put("seriesId", f.seriesId).put("kind", if (f.series) 2 else 1).put("season", f.season).put("episodeNummer", f.episode)
 }
