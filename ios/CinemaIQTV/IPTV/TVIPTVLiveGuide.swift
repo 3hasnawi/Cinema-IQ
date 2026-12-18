@@ -103,9 +103,11 @@ struct TVIPTVLiveGuide: View {
                 icon("المصادر والاشتراكات", "gearshape", "sources", sources)
             }
             if search {
-                TextField("ابحث عن قناة", text: $query).font(.system(size: 26))
-                    .focused($focus, equals: "editor").textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .accessibilityIdentifier("tv.iptv.guide.editor").submitLabel(.search).onSubmit { finishSearch() }
+                TVKeyboardField(title: "ابحث عن قناة", text: $query, returnKey: .search) { submitted in
+                    if submitted { finishSearch() } else { focus = "editor" }
+                }
+                .font(.system(size: 26)).focused($focus, equals: "editor")
+                .accessibilityIdentifier("tv.iptv.guide.editor")
                 HStack {
                     Button("تم", action: finishSearch).focused($focus, equals: "done")
                     Button("إلغاء", action: clearSearch)

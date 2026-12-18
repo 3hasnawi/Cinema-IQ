@@ -134,6 +134,7 @@ final class TVIPTVFlowTests: XCTestCase {
         remote.press(.up); expectFocus(search); remote.press(.select)
         let editor = element("tv.iptv.guide.editor")
         expectFocus(editor); remote.press(.select)
+        openSystemKeyboard()
         app.typeText("2")
         remote.press(.menu)
         waitFor { !self.app.keyboards.firstMatch.exists }
@@ -141,6 +142,7 @@ final class TVIPTVFlowTests: XCTestCase {
         expectFocus(editor)
         // Reopen and submit the native keyboard as well as exercising Back above.
         remote.press(.select)
+        openSystemKeyboard()
         let done = app.buttons.matching(NSPredicate(format: "label IN %@", ["search", "Search", "بحث", "done", "Done"])).firstMatch
         XCTAssertTrue(done.waitForExistence(timeout: 10))
         shot("guide-native-keyboard-before-done")
@@ -350,7 +352,21 @@ final class TVIPTVFlowTests: XCTestCase {
         XCTAssertTrue(element("tv.iptv.form.password").exists)
         let name = element("tv.iptv.form.name")
         remote.press(.down); expectFocus(name); remote.press(.select)
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10)); app.typeText("Remote Xtream")
+        let key = element("tv.keyboard.r1c0")
+        expectFocus(key)
+        remote.press(.select)
+        focus(element("tv.keyboard.delete"), direction: .up)
+        remote.press(.select)
+        focus(key, direction: .down)
+        remote.press(.select)
+        remote.press(.menu)
+        expectFocus(name)
+        XCTAssertEqual(name.value as? String, "ض")
+        remote.press(.select)
+        focus(element("tv.keyboard.clear"), direction: .down)
+        remote.press(.select)
+        openSystemKeyboard()
+        app.typeText("Remote Xtream")
         let next = app.buttons.matching(NSPredicate(format: "label IN %@", ["Next", "next", "التالي", "Done", "done", "تم"])).firstMatch
         XCTAssertTrue(next.waitForExistence(timeout: 10))
         for _ in 0..<8 { if next.hasFocus { break }; remote.press(.down) }
@@ -359,7 +375,7 @@ final class TVIPTVFlowTests: XCTestCase {
         waitFor { !self.app.keyboards.firstMatch.exists }
         let address = element("tv.iptv.form.address")
         expectFocus(address); remote.press(.select)
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        openSystemKeyboard()
         app.typeText("https://xtream.example")
         remote.press(.menu)
         waitFor { !self.app.keyboards.firstMatch.exists }
@@ -375,10 +391,17 @@ final class TVIPTVFlowTests: XCTestCase {
         remote.press(.menu)
         XCTAssertTrue(element("tv.home.showcase").waitForExistence(timeout: 15))
     }
+    private func openSystemKeyboard() {
+        let system = element("tv.keyboard.system")
+        focus(system, direction: .up)
+        remote.press(.select)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+    }
+
     private func editFocused(_ id: String, value: String) {
         let row = element("tv.iptv.form." + id)
         expectFocus(row); remote.press(.select)
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        openSystemKeyboard()
         app.typeText(value)
         remote.press(.menu)
         waitFor { !self.app.keyboards.firstMatch.exists }
@@ -467,7 +490,7 @@ final class TVIPTVFlowTests: XCTestCase {
         if ["tv.iptv.heading", "tv.iptv.guide", "tv.iptv.guide.groups", "tv.iptv.player.title", "tv.iptv.track.popup"].contains(id) {
             return app.staticTexts[id]
         }
-        if id == "tv.iptv.guide.editor" { return app.textFields[id] }
+        if id == "tv.iptv.guide.editor" { return app.buttons[id] }
         if id == "tv.iptv.track.panel" { return app.otherElements[id] }
         // Native Form rows may expose the field/action through their cell or switch; preserve that path.
         if ["name", "address", "username", "password"].contains(String(id.dropFirst("tv.iptv.form.".count))), id.hasPrefix("tv.iptv.form.") { return app.buttons[id] }

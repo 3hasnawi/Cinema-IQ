@@ -112,9 +112,14 @@ final class LongTourTests: XCTestCase {
 
         openTab("البحث")
         shot("search")
-        let field = app.searchFields.firstMatch
+        let field = app.buttons["tv.search.input"]
         if field.waitForExistence(timeout: 5) {
-            field.typeText("حب")
+            if !field.hasFocus { press(.left) }
+            press(.select)
+            if app.buttons["tv.keyboard.r1c0"].waitForExistence(timeout: 5) {
+                press(.select)
+                press(.playPause)
+            }
             Thread.sleep(forTimeInterval: 8)
             shot("search-results")
         }
