@@ -46,6 +46,7 @@ public struct DawwirliClient: Sendable {
         let poster = Self.image(Self.text(info, "cover_big", "movie_image", "cover"))
         if !poster.isEmpty { result.poster = poster }
         result.backdrop = Self.image((info["backdrop_path"] as? [String])?.first ?? "")
+        result.trailerURL = Media.preview(Self.text(info, "trailer_url", "trailer")) ?? media.trailerURL
         result.year = String(Self.text(info, "releasedate", "releaseDate").prefix(4))
         result.duration = Self.text(info, "duration", "episode_run_time")
         result.rating = Self.text(info, "rating")
@@ -75,6 +76,8 @@ public struct DawwirliClient: Sendable {
             guard (try? DawKey(id)) != nil, !title.isEmpty, seen.insert(id).inserted else { return nil }
             var media = Media(id: id, title: title); media.isSeries = isSeries
             media.poster = image(text(row, "poster", "icon", "cover")); media.backdrop = image(text(row, "backdrop"))
+            media.trailerURL = Media.preview(text(row, "trailer_url", "trailer"))
+            media.enTitle = text(row, "en_title", "original_title")
             media.overview = text(row, "plot", "description"); media.year = text(row, "year"); media.rating = text(row, "rating")
             return media
         }

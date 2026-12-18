@@ -5,6 +5,9 @@ options:
   deploymentTarget:
     iOS: "18.0"
 packages:
+  YouTubeKit:
+    url: https://github.com/alexeichhorn/YouTubeKit.git
+    revision: 7618e15c0fe10c8b0aff86b7241cd90cbe447f35
   CinemaCore:
     path: Core
 settings:
@@ -20,9 +23,22 @@ targets:
     deploymentTarget: "18.0"
     sources:
       - path: CinemaIQ
+      - path: ../macOS/Sources/CinemaMac/Discovery.swift
+      - path: ../macOS/Sources/CinemaMac/Signature.swift
+      - path: ../app/src/main/res/drawable-nodpi/tv_signature_credit.png
+        buildPhase: resources
+      - path: ../app/src/main/res/drawable-nodpi/tv_signature_wordmark.png
+        buildPhase: resources
+      - path: ../app/src/main/res/raw/tv_signature_chime.m4a
+        buildPhase: resources
+      - path: CinemaIQTV/TVPlaybackPreference.swift
+      - path: CinemaIQTV/YouTubeKit-LICENSE.txt
+        buildPhase: resources
       - path: SharedIPTV
+      - path: SharedTrailers
     dependencies:
       - package: CinemaCore
+      - package: YouTubeKit
       - framework: .build/vlc/MobileVLCKit-binary/MobileVLCKit.xcframework
         embed: true
     scheme:

@@ -103,7 +103,6 @@ struct BrowseView: View {
             .id(sourceName)
             .background(Theme.canvas)
             .navigationTitle("تصفّح")
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { SourceMenu() } }
     }
 }
 
@@ -224,6 +223,8 @@ struct SettingsView: View {
     @AppStorage(SubtitlePreference.sizeKey) private var subtitleSize = 20.0
     @AppStorage(SubtitlePreference.languageKey) private var subtitleLanguage = "ar"
     @AppStorage(SubtitlePreference.backgroundKey) private var subtitleBackground = 0.5
+    @AppStorage("ios.trailer.auto") private var autoTrailer = true
+    @AppStorage("ios.trailer.muted") private var muteTrailer = true
     @AppStorage(PhonePlaybackPreference.qualityKey) private var preferredQuality = VideoQuality.automatic.rawValue
     @FocusState private var accountInput: AccountInput?
     private var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "" }
@@ -267,6 +268,8 @@ struct SettingsView: View {
             }
             ExternalSourcesSection()
             Section {
+                Toggle("تشغيل الإعلانات التشويقية تلقائياً", isOn: $autoTrailer)
+                Toggle("كتم صوت الإعلانات التشويقية", isOn: $muteTrailer).disabled(!autoTrailer)
                 Picker("الجودة المفضلة", selection: $preferredQuality) {
                     ForEach(VideoQuality.allCases, id: \.rawValue) { quality in
                         Text(quality.title).tag(quality.rawValue)

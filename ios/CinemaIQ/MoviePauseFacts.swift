@@ -16,10 +16,10 @@ struct MoviePauseFacts: View {
             }
             let facts = DisplayFormat.facts(media, imdb: info?.imdbRating)
             if !facts.isEmpty {
-                Text(facts.joined(separator: " · ")).font(.caption).lineLimit(2)
+                Text(facts.joined(separator: " · ")).font(.caption.bold()).lineLimit(2)
             }
             if showOverview && !media.overview.isEmpty {
-                Text(media.overview).font(.caption).foregroundStyle(.white.opacity(0.8)).lineLimit(2)
+                Text(media.overview).font(.caption.weight(.light)).foregroundStyle(.white.opacity(0.8)).lineLimit(2)
             }
         }
         .multilineTextAlignment(.leading)

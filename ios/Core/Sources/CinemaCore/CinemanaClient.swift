@@ -90,12 +90,59 @@ public struct CinemanaClient: Sendable {
               url.scheme == "https" else { return "" }
         return url.absoluteString
     }
+    private static func cast(_ value: Any?) -> [TMDBPerson] {
+        var seen = Set<Int>()
+        return rows(value).prefix(16).enumerated().compactMap { index, actor in
+            let name = DawwirliClient.text(actor, "name").trimmingCharacters(in: .whitespacesAndNewlines)
+            let number = Int(DawwirliClient.text(actor, "nb")) ?? 0
+            let id = number > 0 ? number : -1 - index
+            guard !name.isEmpty, seen.insert(id).inserted else { return nil }
+            for key in ["staff_img_medium_thumb", "staff_img", "staff_img_thumb"] {
+                let raw = DawwirliClient.text(actor, key)
+                guard let url = URL(string: image(raw)), url.user == nil, url.password == nil,
+                      SourceNetwork.belongs(url.host, to: "shabakaty.cc"),
+                      !url.path.lowercased().contains("not_available") else { continue }
+                return TMDBPerson(id: id, name: name, photo: url.absoluteString)
+            }
+            return TMDBPerson(id: id, name: name, photo: "")
+        }
+    }
+
+    private static func youtubeID(_ raw: String) -> String? {
+        guard let link = URLComponents(string: raw), link.scheme == "https",
+              let host = link.host?.lowercased(), link.user == nil, link.password == nil else { return nil }
+        let id: String?
+        switch host {
+        case "youtu.be": id = String(link.path.dropFirst())
+        case "youtube.com", "www.youtube.com", "m.youtube.com":
+            if link.path == "/watch" {
+                id = link.queryItems?.first(where: { $0.name == "v" })?.value
+            } else if link.path.hasPrefix("/embed/") {
+                id = String(link.path.dropFirst(7))
+            } else { return nil }
+        default: return nil
+        }
+        guard let id, YouTubeTrailer.appURL(videoID: id) != nil else { return nil }
+        return id
+    }
+
     public static func items(_ value: Any?, series: Bool = false) -> [Media] {
         rows(value).compactMap { row -> Media? in
             let id = DawwirliClient.text(row, "nb", "videoId", "videoID", "id")
             guard id.range(of: "^[1-9][0-9]*$", options: .regularExpression) != nil else { return nil }
             let name = DawwirliClient.text(row, "ar_title", "en_title", "title", "name")
             var media = Media(id: id, title: name.isEmpty ? "عمل \(id)" : name)
+            if let reference = URLComponents(string: DawwirliClient.text(row, "imdbUrlRef")),
+               reference.scheme?.lowercased() == "https",
+               ["imdb.com", "www.imdb.com", "m.imdb.com"].contains(reference.host?.lowercased() ?? ""),
+               reference.user == nil, reference.password == nil,
+               reference.path.range(of: "^/title/tt[0-9]{7,10}/?$", options: .regularExpression) != nil {
+                media.artworkIMDbID = reference.path.split(separator: "/").last.map(String.init)
+            }
+            media.catalogCast = cast(row["actorsInfo"])
+            let trailer = DawwirliClient.text(row, "trailer")
+            media.trailerURL = Media.preview(trailer)
+            media.youtubeTrailerID = youtubeID(trailer)
             media.poster = image(DawwirliClient.text(row, "imgMediumThumbObjUrl", "imgThumbObjUrl", "imgObjUrl", "poster"))
             media.backdrop = image(DawwirliClient.text(row, "imgObjUrl", "imgLargeThumbObjUrl", "imgMediumThumbObjUrl"))
             media.overview = DawwirliClient.text(row, "ar_content", "ar_description", "description", "content", "en_content")

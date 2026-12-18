@@ -162,3 +162,16 @@ final class ExternalSourceTests: XCTestCase {
         }
     }
 }
+
+extension ExternalSourceTests {
+    func testInlineTrailersUseDirectHTTPSVideoOnly() throws {
+        let address = "https://example.org/preview.mp4?token=temporary"
+        let movie = try XCTUnwrap(ExternalParser.item(["title": "Test", "id": "test", "trailer": address], provider: "demo"))
+        XCTAssertEqual(movie.trailerURL?.absoluteString, address)
+        for invalid in ["http://example.org/t.mov", "file:///tmp/t.mp4", "https://youtube.com/watch?v=1", "https://user:pass@example.org/t.mp4"] {
+            XCTAssertNil(Media.preview(invalid))
+        }
+        let stored = try JSONEncoder().encode(movie)
+        XCTAssertNil(try JSONDecoder().decode(Media.self, from: stored).trailerURL)
+    }
+}

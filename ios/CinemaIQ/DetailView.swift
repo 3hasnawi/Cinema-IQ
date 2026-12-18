@@ -8,6 +8,8 @@ struct DetailView: View {
     @Environment(\.contentLayout) private var layout
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var player: PlayerPresenter
+    @State private var brand: TVBranding?
+    @State private var previewing = false
     @State private var media: Media?
     @State private var seasons: [Season] = []
     @State private var seasonID = 0
@@ -81,7 +83,11 @@ struct DetailView: View {
             // Pulling the page down stretches the artwork instead of showing an empty gap.
             let stretch = max(0, geometry.frame(in: .scrollView).minY)
             ZStack {
-                HeroArtwork(url: headerImage, fallbackURL: TVArtworkSelection.providerFallback(for: current, excluding: headerImage))
+                HeroArtwork(urls: layout.usesPortraitHero
+                    ? [initial.poster, current.poster, headerImage].filter { !$0.isEmpty }
+                    : [headerImage, TVArtworkSelection.providerFallback(for: current, excluding: headerImage)],
+                    fillsFrame: layout.usesPortraitHero)
+                PhoneTrailer(media: current, active: !loading || media != nil, lookupDetail: false, brand: $brand, playing: $previewing)
                 LinearGradient(stops: [
                     .init(color: .clear, location: 0.35),
                     .init(color: Theme.ink.opacity(0.75), location: 0.75),
@@ -94,16 +100,17 @@ struct DetailView: View {
         .frame(height: layout.detailHeroHeight)
         .overlay(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 10) {
-                Text(current.title)
-                    .font(.largeTitle.bold())
-                    .lineLimit(3)
-                    .minimumScaleFactor(0.7)
-                    .accessibilityIdentifier("ios.detail.title")
+                HStack(alignment: .bottom) {
+                    PhoneTitleMark(title: current.title, logo: brand?.mark)
+                        .accessibilityIdentifier("ios.detail.title")
+                    Spacer()
+                    if previewing { TrailerSound() }
+                }
                 ScrollView(.horizontal) {
                     HStack(spacing: 6) {
                         ForEach(chips, id: \.self) { chip in
                             Text(chip)
-                                .font(.caption.weight(.semibold))
+                                .font(.caption.bold())
                                 .padding(.horizontal, 10).padding(.vertical, 5)
                                 .glass(in: Capsule())
                         }
@@ -119,7 +126,8 @@ struct DetailView: View {
 
     /// Use the same matched-landscape priority as Apple TV, with provider artwork while loading or on failure.
     private var headerImage: String {
-        TVArtworkSelection.url(for: current, tmdb: tmdb, fallbackPoster: omdb?.largePoster ?? "")
+        if let wide = brand?.wide, !wide.isEmpty { return wide }
+        return TVArtworkSelection.url(for: current, tmdb: tmdb, fallbackPoster: omdb?.largePoster ?? "")
     }
     /// The source's Arabic story first; OMDb's (English) plot when the source has none.
     private var storyText: String {
@@ -132,7 +140,7 @@ struct DetailView: View {
     private var chips: [String] {
         var values = [current.isSeries ? "مسلسل" : "فيلم"]
         if current.episode > 0 { values.append("الموسم \(current.season) • الحلقة \(current.episode)") }
-        values += DisplayFormat.facts(current, imdb: omdb?.imdbRating)
+        values += DisplayFormat.facts(current, imdb: omdb?.imdbRating ?? brand?.imdbRating)
         if let omdb {
             if current.duration.isEmpty, !omdb.runtime.isEmpty { values.append(omdb.runtime.replacingOccurrences(of: " min", with: " د")) }
             if !omdb.rated.isEmpty { values.append(omdb.rated) }
@@ -147,7 +155,7 @@ struct DetailView: View {
                 if let target { play(target) }
             } label: {
                 Label(playLabel, systemImage: "play.fill")
-                    .font(.headline)
+                    .font(.headline).foregroundStyle(.black)
                     .frame(maxWidth: .infinity)
             }
             .primaryAction()
@@ -168,7 +176,7 @@ struct DetailView: View {
     private var overview: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(storyText)
-                .font(.subheadline)
+                .font(.subheadline.weight(.light))
                 .foregroundStyle(Theme.muted)
                 .lineLimit(expanded ? nil : 4)
                 .accessibilityIdentifier("ios.detail.overview")

@@ -18,8 +18,14 @@ struct Opening:View {
     @State private var sound:AVAudioPlayer?
     @State private var destination:CGPoint?
     @Environment(\.accessibilityReduceMotion) var reduced
+    #if canImport(UIKit)
+    private static let title = UIImage(contentsOfFile: resource("wordmark","png").path)!.cgImage!.cropping(to: CGRect(x:68,y:16,width:248,height:52))!
+    private static let creditImage = Image(uiImage: UIImage(contentsOfFile: resource("credit","png").path)!)
+    #else
     private static let title=NSImage(contentsOf:resource("wordmark","png"))!.cgImage(forProposedRect:nil,context:nil,hints:nil)!.cropping(to:CGRect(x:68,y:16,width:248,height:52))!
     private static let credit=NSImage(contentsOf:resource("credit","png"))!
+    private static let creditImage = Image(nsImage: credit)
+    #endif
     var body:some View {
         TimelineView(.animation(minimumInterval:1/60)){
             tick in Canvas {ctx,size in
@@ -49,7 +55,11 @@ struct Opening:View {
     }
     func draw(_ c:inout GraphicsContext,_ size:CGSize,_ t:Double){
         func f(_ a:Double,_ b:Double)->Double {phase(t,a,b)}
+#if os(iOS)
+        let scale=min(size.width/720,size.height/720)
+#else
         let scale=min(size.width/1280,size.height/720)
+#endif
         let dx=size.width/2-640*scale,dy=size.height/2-360*scale
         c.translateBy(x:dx,y:dy);c.scaleBy(x:scale,y:scale)
         let diagonal=hypot(size.width,size.height)/scale
@@ -78,7 +88,7 @@ struct Opening:View {
             word.opacity=fade*f(0.87,1.31)
             word.draw(Image(decorative:Self.title,scale:1),in:CGRect(x:x+(454*move-340)/1.5,y:332,width:289.33,height:60.67))
             c.opacity=fade*f(0.81,1.28)
-            c.draw(Image(nsImage:Self.credit),in:CGRect(x:473.33,y:558.67,width:333.34,height:120))
+            c.draw(Self.creditImage,in:CGRect(x:473.33,y:558.67,width:333.34,height:120))
             c.opacity=1
         }
         let width=1.47+12.8*f(0.25,0.82)-12*f(2.14,2.55)
