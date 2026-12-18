@@ -172,7 +172,10 @@ struct TVIPTVPlayerView: View {
                     programmes = result
                 }
                 catch { if Task.isCancelled { return }; programmes = IPTVNowNext() }
-                do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                let boundary = programmes.current?.end ?? programmes.next?.start
+                let interval = boundary?.timeIntervalSinceNow ?? 60
+                let delay = interval > 0 ? min(60, interval + 1) : 60
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             }
         }
     }

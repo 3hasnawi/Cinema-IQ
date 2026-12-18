@@ -71,6 +71,10 @@ struct TVIPTVPlayerHUD: View {
                     Text("\(session.numbers[session.channel.id] ?? 0) · \(session.status) · \(session.channel.group)")
                         .font(.system(size: 24)).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
                 }.frame(maxWidth: 780, alignment: .leading).layoutPriority(1)
+                Label("مباشر", systemImage: "dot.radiowaves.left.and.right")
+                    .font(.system(size: 20, weight: .bold))
+                    .padding(.horizontal, 15).padding(.vertical, 8)
+                    .background(Color.red.opacity(0.78), in: Capsule())
                 VStack(spacing: 32) {
                     Image(systemName: "chevron.up"); Image(systemName: "chevron.down")
                 }.font(.system(size: 20, weight: .semibold)).frame(width: 32).accessibilityHidden(true)
@@ -79,6 +83,20 @@ struct TVIPTVPlayerHUD: View {
                         Text("لا تتوفر معلومات").foregroundStyle(.white.opacity(0.7))
                     } else {
                         programme("الآن", programmes.current)
+                        if let show = programmes.current, show.end > show.start {
+                            TimelineView(.periodic(from: .now, by: 30)) { clock in
+                                let duration = show.end.timeIntervalSince(show.start)
+                                let elapsed = clock.date.timeIntervalSince(show.start)
+                                if elapsed >= 0 && elapsed < duration {
+                                    HStack(spacing: 14) {
+                                        ProgressView(value: elapsed / duration).progressViewStyle(.linear)
+                                            .tint(TVTheme.accent)
+                                        Text("متبقي \(Int(ceil((duration - elapsed) / 60))) د")
+                                            .font(.system(size: 21)).monospacedDigit().fixedSize()
+                                    }.accessibilityIdentifier("tv.iptv.programme.progress")
+                                }
+                            }
+                        }
                         programme("التالي", programmes.next)
                     }
                 }.font(.system(size: 26)).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
@@ -105,8 +123,14 @@ struct TVIPTVPlayerHUD: View {
         .background { TVIPTVStyle.hudGlass.padding(.top, 54) }
         .environment(\.layoutDirection, .rightToLeft)
     }
+    private static let timeFormatter: DateFormatter = {
+        let format = DateFormatter()
+        format.dateFormat = "HH:mm"
+        format.timeZone = .autoupdatingCurrent
+        return format
+    }()
     private func programme(_ prefix: String, _ value: IPTVProgramme?) -> some View {
-        let formatter = DateFormatter(); formatter.dateFormat = "HH:mm"
+        let formatter = Self.timeFormatter
         // Isolate the numeric range so RTL titles cannot reverse the start and end times.
         let text = value.map { "\(prefix)  \u{2066}\(formatter.string(from: $0.start))–\(formatter.string(from: $0.end))\u{2069}  \($0.title)" } ?? "\(prefix): لا تتوفر معلومات"
         return Text(text).foregroundStyle(.white.opacity(prefix == "الآن" ? 1 : 0.7))

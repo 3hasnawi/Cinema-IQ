@@ -32,12 +32,23 @@ import Combine
     public var selected: IPTVSource? { sources.first { $0.id == selectedID } }
     public var loadKey: String { storageLoading ? "storage-loading" : (selectedID ?? "") + sourceRevision.uuidString }
 
-    private let prepareStorage: (@Sendable (IPTVKeychainVault) throws -> Void)?
-    public init(service: String, selectionKey: String, client: IPTVClient = IPTVClient(),
+    private let loadSources: @Sendable () throws -> [IPTVSource]
+    public convenience init(service: String, selectionKey: String, client: IPTVClient = IPTVClient(),
                 defaults: UserDefaults = .standard, catalogCache: (any IPTVCatalogCaching)? = nil,
                 resetCollection: Bool = false, prepareStorage: (@Sendable (IPTVKeychainVault) throws -> Void)? = nil) {
+        let vault = IPTVKeychainVault(service: service)
+        self.init(vault: vault, selectionKey: selectionKey, client: client, defaults: defaults,
+                  catalogCache: catalogCache, resetCollection: resetCollection) {
+            try prepareStorage?(vault)
+            return try vault.read()
+        }
+    }
+
+    init(vault: IPTVKeychainVault, selectionKey: String, client: IPTVClient,
+         defaults: UserDefaults, catalogCache: (any IPTVCatalogCaching)? = nil,
+         resetCollection: Bool = false, loadSources: @escaping @Sendable () throws -> [IPTVSource]) {
         self.defaults = defaults; self.selectionKey = selectionKey; self.client = client; self.catalogCache = catalogCache
-        self.vault = IPTVKeychainVault(service: service); self.prepareStorage = prepareStorage
+        self.vault = vault; self.loadSources = loadSources
         if resetCollection { defaults.removeObject(forKey: selectionKey + ".channels.v1") }
         if let data = defaults.data(forKey: selectionKey + ".channels.v1"), data.count < 2_000_000,
            let saved = try? JSONDecoder().decode(IPTVChannelCollection.self, from: data) { channelCollection = saved }
@@ -55,14 +66,11 @@ import Combine
     public func readSources() {
         guard storageTask == nil else { return }
         storageLoading = true
-        let vault = self.vault, prepare = self.prepareStorage
+        let loadSources = self.loadSources
         // Security's IPC must never block the app's first frame or its launch watchdog.
         storageTask = Task { @MainActor [weak self] in
             let result = await Task.detached(priority: .userInitiated) {
-                Result {
-                    try prepare?(vault)
-                    return try vault.read()
-                }
+                Result { try loadSources() }
             }.value
             guard let self else { return }
             defer { self.storageLoading = false; self.storageTask = nil }
