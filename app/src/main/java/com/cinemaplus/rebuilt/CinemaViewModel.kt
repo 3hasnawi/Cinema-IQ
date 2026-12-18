@@ -452,7 +452,7 @@ class CinemaViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun exploreCatalog(): List<Shelf> {
         if(sourceChoice == SourceChoice.DAWWIRLI) return api.dawwirliSections(false) + api.dawwirliSections(true)
         if (sourceChoice == SourceChoice.VODU)
-            throw IllegalStateException("الاستكشاف يعتمد على تصنيفات سينمانا. اختر سينمانا من الإعدادات > المصادر.")
+            return combinedSources(listOf(false, true), 1) { emptyList() }
         return coroutineScope {
             val movies = async { api.genreShelves(false, 20) }
             val series = async { api.genreShelves(true, 20) }
@@ -605,7 +605,7 @@ class CinemaViewModel(app: Application) : AndroidViewModel(app) {
         playJob = viewModelScope.launch {
             playbackBusy = true
             try {
-                val sourceDetails = api.detail(contextual)
+                val sourceDetails = api.playbackDetail(contextual)
                 val details = sourceDetails.copy(seriesId = showId, season = contextual.season, episode = contextual.episode,
                     markers = sourceDetails.markers.withFallback(contextual.markers))
                 playing = if (VoduApi.owns(details.id) || DawwirliMapper.owns(details.id)) details else

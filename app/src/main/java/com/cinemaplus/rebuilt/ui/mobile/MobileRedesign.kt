@@ -123,13 +123,13 @@ internal enum class ChipKind { Accent, Glass, Outline }
 /** "★ 8.2" rating chip in glass. */
 @Composable
 internal fun PhoneRating(rating: String, glass: Boolean = true) {
-    val value = rating.takeIf { (it.toFloatOrNull() ?: 0f) > 0f } ?: return
+    val value = rating.takeIf { it.phoneScore() > 0f } ?: return
     val shape = RoundedCornerShape(4.dp)
     Row(Modifier.then(if (glass) Modifier.background(Brand.Background.copy(alpha = .8f), shape).border(1.dp, Brand.GlassStroke, shape) else Modifier)
         .padding(horizontal = if (glass) 5.dp else 0.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         PText("★", 11.sp, Brand.Accent)
-        PText(value, if (glass) 11.sp else 13.sp, Color.White, FontWeight.SemiBold)
+        PText(value, if (glass) 13.sp else 14.sp, Color.White, FontWeight.Bold)
     }
 }
 

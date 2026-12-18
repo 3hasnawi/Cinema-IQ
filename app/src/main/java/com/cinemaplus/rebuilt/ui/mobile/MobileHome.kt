@@ -12,6 +12,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.text.style.TextAlign
 import coil.compose.AsyncImage
 import androidx.compose.material3.Button
@@ -36,14 +38,23 @@ import com.cinemaplus.rebuilt.data.Film
 import com.cinemaplus.rebuilt.ui.*
 import kotlinx.coroutines.delay
 
-private const val HeroRotationMillis = 8_000L
+private const val HeroRotationMillis = 28_000L
+
+internal fun String.phoneScore(): Float = buildString {
+    for (c in this@phoneScore.trim()) {
+        when (c) {
+            '٫', ',' -> append('.')
+            else -> append(c.digitToIntOrNull()?.digitToChar() ?: c)
+        }
+    }
+}.toFloatOrNull()?.takeIf { it.isFinite() } ?: 0f
 
 /** Same pick as the TV home: the best rated titles interleaved with the newest, preferring real backdrops. */
 fun phoneFeaturedFilms(shelves: List<Shelf>): List<Film> {
     val all = shelves.flatMap { it.films }.distinctBy { it.id }
     val withBackdrop = all.filter { it.backdrop.isNotBlank() }
     val pool = if (withBackdrop.size >= 3) withBackdrop else all.filter { it.backdrop.isNotBlank() || it.poster.isNotBlank() }
-    val popular = pool.sortedByDescending { it.rating.toFloatOrNull() ?: 0f }.take(6)
+    val popular = pool.sortedByDescending { it.rating.phoneScore() }.take(6)
     val newest = pool.filter { it !in popular }.sortedByDescending { it.year.toIntOrNull() ?: 0 }.take(4)
     val mixed = popular.flatMapIndexed { i, film -> listOfNotNull(film, newest.getOrNull(i)) }
     return mixed + newest.drop(popular.size)
@@ -54,26 +65,28 @@ fun phoneFeaturedFilms(shelves: List<Shelf>): List<Film> {
  * line, actions (my list, play, details) and rotation dots centred over its bottom. Swipeable; advances on its own.
  */
 @Composable
-fun MobileHero(vm: CinemaViewModel, featured: List<Film>, topBar: @Composable () -> Unit = {}) {
+fun MobileHero(vm: CinemaViewModel, featured: List<Film>, visible: Boolean, topBar: @Composable () -> Unit = {}) {
     if (featured.isEmpty()) return
     val pager = rememberPagerState(pageCount = { featured.size })
-    LaunchedEffect(featured.size) {
+    val opening = LocalTvOpening.current
+    LaunchedEffect(visible, featured.size, pager.settledPage, pager.isScrollInProgress, opening, vm.trailerPreview) {
+        if (!visible || pager.isScrollInProgress || opening != null) return@LaunchedEffect
         if (featured.size < 2) return@LaunchedEffect
-        while (true) {
-            delay(HeroRotationMillis)
-            if (!pager.isScrollInProgress) pager.animateScrollToPage((pager.currentPage + 1) % featured.size)
-        }
+        delay(if (vm.trailerPreview) HeroRotationMillis else 8_000L)
+        if (!pager.isScrollInProgress) pager.animateScrollToPage((pager.currentPage + 1) % featured.size)
     }
     val revision = vm.libraryRevision
     Box(Modifier.fillMaxWidth()) {
         HorizontalPager(pager, Modifier.fillMaxWidth(), key = { featured[it].id }) { index ->
             val film = vm.withArtwork(featured[index])
+            val art = rememberTvArt(vm, film)
             val saved = remember(revision, film.id) { vm.library.favorites().any { it.id == film.id } }
             val recent = remember(revision, film.id) { if (film.series) vm.library.recent().firstOrNull { it.seriesId == film.id && it.episode > 0 } else null }
             val started = remember(revision, film.id) { !film.series && vm.library.progress(film.id) > 0 }
             Box(Modifier.fillMaxWidth()) {
                 Box(Modifier.fillMaxWidth().aspectRatio(390f / 540f).background(Brand.Raised)) {
-                    AsyncImage(film.poster.ifBlank { film.backdrop }, mediaTitle(film), Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    PhonePreview(vm, film, visible && vm.trailerPreview && opening == null &&
+                        pager.settledPage == index && !pager.isScrollInProgress, art.poster.ifBlank { film.poster.ifBlank { film.backdrop } }, art.trailer, hero = true)
                     Box(Modifier.fillMaxSize().drawBehind {
                         val bg = Brand.Background
                         val top = 120.dp.toPx()
@@ -86,12 +99,14 @@ fun MobileHero(vm: CinemaViewModel, featured: List<Film>, topBar: @Composable ()
                 Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 26.dp),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PhoneChip(if (film.series) "مسلسل" else "فيلم", ChipKind.Accent)
-                    PText(mediaTitle(film), 34.sp, weight = FontWeight.Bold, lines = 2, align = TextAlign.Center)
+                    PhoneTitleArt(vm, film, Modifier.fillMaxWidth(.67f).height(74.dp), art.logo)
                     Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
                         PhoneDotted(listOf(film.year, formatContentDuration(film.duration)))
                         PhoneChip(film.contentQuality, ChipKind.Glass)
                         PhoneRating(film.rating)
                     }
+                    if (film.description.isNotBlank()) PText(film.description, 12.sp, Brand.TextSecondary,
+                        weight = FontWeight.Light, lines = 2, align = TextAlign.Center)
                     Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         PhoneGlassCircle(if (saved) Icons.Rounded.Check else Icons.Rounded.Add, if (saved) "إزالة من قائمتي" else "أضف إلى قائمتي") { vm.toggle(film) }
@@ -101,7 +116,9 @@ fun MobileHero(vm: CinemaViewModel, featured: List<Film>, topBar: @Composable ()
                             started -> "استئناف"
                             else -> "شاهد الآن"
                         }
-                        PhonePrimaryButton(label, Modifier.weight(1f)) {
+                        PhonePrimaryButton(label, Modifier.weight(1f).onGloballyPositioned {
+                            if (pager.settledPage == index) opening?.watchCenter = it.boundsInRoot().center
+                        }) {
                             when { recent != null -> vm.play(recent); film.series -> vm.open(film); else -> vm.play(film) }
                         }
                         PhoneGlassCircle(Icons.Rounded.Info, "التفاصيل") { vm.open(film) }

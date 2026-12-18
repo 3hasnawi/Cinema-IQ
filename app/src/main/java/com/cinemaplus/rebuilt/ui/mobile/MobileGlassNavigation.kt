@@ -25,11 +25,7 @@ import com.cinemaplus.rebuilt.Page
 import com.cinemaplus.rebuilt.ui.Brand
 import com.cinemaplus.rebuilt.ui.RailGlyph
 
-/**
- * Floating bottom bar of the phone layout (phone-png/01): 64 dp tall, 16 dp from the edges, radius 32, surface at
- * 94 % with a hairline and a shadow. The current item is an accent pill with icon and label; the others are an icon
- * over a 10 sp label. It slides away while scrolling down and returns on scroll up.
- */
+/** Equal-width phone tabs keep the live TV destination accessible on narrow screens. */
 @Composable
 internal fun MobileGlassNavigation(vm: CinemaViewModel, compact: Boolean, modifier: Modifier = Modifier) {
     val hidden by animateFloatAsState(if (compact) 1f else 0f, tween(220), label = "Bottom bar hide")
@@ -44,20 +40,31 @@ internal fun MobileGlassNavigation(vm: CinemaViewModel, compact: Boolean, modifi
             horizontalArrangement = Arrangement.SpaceAround) {
             val destinations = listOf(Page.Home to "الرئيسية", Page.Movies to "أفلام", Page.Series to "مسلسلات",
                 Page.Search to "البحث", Page.Library to "قائمتي")
-            destinations.forEach { (page, label) ->
+            val context = androidx.compose.ui.platform.LocalContext.current
+            @Composable fun RowScope.destination(label: String, page: Page?) {
                 val selected = vm.page == page
-                Box(Modifier.height(44.dp).clip(RoundedCornerShape(22.dp))
+                Column(Modifier.weight(1f).height(50.dp).clip(RoundedCornerShape(19.dp))
                     .background(if (selected) Brand.Accent else Color.Transparent)
-                    .selectable(selected = selected, role = Role.Tab, onClick = { vm.navigate(page) })
-                    .padding(horizontal = if (selected) 14.dp else 6.dp), contentAlignment = Alignment.Center) {
-                    if (selected) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        RailGlyph(page, Brand.OnAccent, 20.dp)
-                        PText(label, 13.sp, Brand.OnAccent, FontWeight.Bold)
-                    } else Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        RailGlyph(page, Brand.TextTertiary, 20.dp)
-                        PText(label, 10.sp, Brand.TextTertiary)
+                    .selectable(selected = selected, role = Role.Tab, onClick = {
+                        if (page != null) vm.navigate(page)
+                        else com.cinemaplus.rebuilt.ui.iptv.IptvTvActivity.open(context)
+                    }), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                    val color = if (selected) Brand.OnAccent else Brand.TextPrimary
+                    if (page != null) RailGlyph(page, color, 20.dp)
+                    else androidx.compose.foundation.Canvas(Modifier.size(20.dp)) {
+                        val stroke = androidx.compose.ui.graphics.drawscope.Stroke(1.6.dp.toPx())
+                        drawRoundRect(color, androidx.compose.ui.geometry.Offset(1.dp.toPx(), 3.dp.toPx()),
+                            androidx.compose.ui.geometry.Size(18.dp.toPx(), 12.dp.toPx()),
+                            androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()), style = stroke)
+                        drawLine(color, androidx.compose.ui.geometry.Offset(6.dp.toPx(), 18.dp.toPx()),
+                            androidx.compose.ui.geometry.Offset(14.dp.toPx(), 18.dp.toPx()), stroke.width)
                     }
+                    PText(label, 10.sp, color, if (selected) FontWeight.Bold else FontWeight.Normal)
                 }
+            }
+            destinations.forEach { (page, label) ->
+                destination(label, page)
+                if (page == Page.Series) destination("التلفزيون", null)
             }
         }
     }

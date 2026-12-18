@@ -193,9 +193,13 @@ private fun isYoutubeHost(host: String?) = host != null &&
 fun TrailerPreview(videoId: String, modifier: Modifier = Modifier, muted: Boolean = LocalTrailerMuted.current,
     onPlaying: () -> Unit, onFailed: () -> Unit, onStatus: (String) -> Unit = {}) {
     val status = rememberUpdatedState(onStatus)
+    val currentMute = rememberUpdatedState(muted)
     val playing = rememberUpdatedState(onPlaying)
     val failed = rememberUpdatedState(onFailed)
     var web by remember(videoId) { mutableStateOf<WebView?>(null) }
+    LaunchedEffect(web, muted) {
+        web?.evaluateJavascript("document.querySelectorAll('video').forEach(v => v.muted = $muted)", null)
+    }
 
     LaunchedEffect(web) {
         val view = web ?: return@LaunchedEffect
@@ -203,7 +207,7 @@ fun TrailerPreview(videoId: String, modifier: Modifier = Modifier, muted: Boolea
         repeat(PollAttempts) { attempt ->
             delay(PollIntervalMillis)
             // Re-apply every few polls: the embed player builds its DOM asynchronously.
-            if (attempt % 4 == 0) view.evaluateJavascript(prepareScript(muted), null)
+            if (attempt % 4 == 0) view.evaluateJavascript(prepareScript(currentMute.value), null)
             val state = view.probe()
             status.value("wv=${engine ?: "?"} #${attempt + 1} $state")
             // YouTube's own error page (embedding blocked, unavailable): fail fast so the next candidate can be tried.
@@ -233,7 +237,7 @@ fun TrailerPreview(videoId: String, modifier: Modifier = Modifier, muted: Boolea
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?) =
                         !isYoutubeHost(request?.url?.host)
-                    override fun onPageFinished(view: WebView?, url: String?) { view?.evaluateJavascript(prepareScript(muted), null) }
+                    override fun onPageFinished(view: WebView?, url: String?) { view?.evaluateJavascript(prepareScript(currentMute.value), null) }
                     override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                         if (request?.isForMainFrame == true) {
                             Log.w(TAG, "load error ${error?.errorCode} ${error?.description}")

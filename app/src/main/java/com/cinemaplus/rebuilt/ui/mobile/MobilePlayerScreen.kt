@@ -1,5 +1,6 @@
 package com.cinemaplus.rebuilt.ui.mobile
 
+import androidx.compose.ui.unit.sp
 import com.cinemaplus.rebuilt.ui.Brand
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.border
@@ -68,8 +69,13 @@ fun MobilePlayerScreen(vm: CinemaViewModel) {
         setHandleAudioBecomingNoisy(true)
     } }
     com.cinemaplus.rebuilt.ui.PlaybackScreenAwake(player)
-    var qualityIndex by remember(film.id) { mutableIntStateOf(0) }
-    var qualityChosen by remember(film.id) { mutableStateOf(false) }
+    val choice = remember(film.id, vm.streams) { com.cinemaplus.rebuilt.ui.TvStreamChoice(vm.streams) }
+    val bandwidth = remember(context) { androidx.media3.exoplayer.upstream.DefaultBandwidthMeter.getSingletonInstance(context) }
+    fun autoIndex() = MobilePlaybackPolicy.autoIndex(vm.streams, bandwidth.bitrateEstimate)
+    var automatic by remember(choice) { mutableStateOf(vm.quality == "تلقائي" ||
+        vm.streams.none { it.resolution.removeSuffix("p") == vm.quality.removeSuffix("p") }) }
+    var qualityIndex by remember(choice) { mutableIntStateOf(if (automatic) autoIndex() else choice.start(vm.quality)) }
+    val rejected = remember(choice) { mutableStateListOf<String>() }
     var controlsVisible by remember { mutableStateOf(true) }
     var ended by remember(film.id) { mutableStateOf(false) }
     var speed by remember { mutableFloatStateOf(1f) }
@@ -103,7 +109,7 @@ fun MobilePlayerScreen(vm: CinemaViewModel) {
         player.seekTo((player.currentPosition + delta).coerceIn(0L, end))
     }
     BackHandler { when { panel != null -> panel = null; episodesOpen -> episodesOpen = false; else -> close() } }
-    DisposableEffect(player, owner, film.id) {
+    DisposableEffect(player, owner, film.id, choice) {
         val listener = object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
                 seekable = MobilePlayerActions.canSeek(player)
@@ -117,7 +123,22 @@ fun MobilePlayerScreen(vm: CinemaViewModel) {
                 }
             }
             override fun onPlayerError(error: PlaybackException) {
-                playerError = "تعذّر تشغيل الفيديو. تحقق من الشبكة أو جرّب جودة أخرى."
+                val stream = vm.streams.getOrNull(qualityIndex) ?: return
+                val item = player.currentMediaItem ?: return
+                if (vm.playing?.id != film.id || item.mediaId != film.id ||
+                    item.localConfiguration?.uri?.toString() != stream.url) return
+                val offline = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+                val alternative = if (offline) null else choice.next(qualityIndex)
+                controlsVisible = true
+                if (alternative == null) {
+                    playerError = "تعذّر تشغيل الفيديو. تحقق من الشبكة أو جرّب جودة أخرى."
+                } else {
+                    rejected.add(stream.url)
+                    automatic = true
+                    qualityIndex = alternative
+                    notice = "تبديل الجودة تلقائياً إلى " + vm.streams[alternative].resolution
+                    interact()
+                }
             }
         }
         var resume = false
@@ -139,11 +160,6 @@ fun MobilePlayerScreen(vm: CinemaViewModel) {
     LaunchedEffect(film.id, vm.streams, qualityIndex) {
         val streams = vm.streams
         if (streams.isEmpty()) return@LaunchedEffect
-        if (!qualityChosen) {
-            val preferred = MobilePlaybackPolicy.preferredIndex(streams, vm.quality)
-            qualityChosen = true
-            if (qualityIndex != preferred) { qualityIndex = preferred; return@LaunchedEffect }
-        }
         val stream = streams.getOrNull(qualityIndex) ?: streams.first()
         val sameFilm = player.currentMediaItem?.mediaId == film.id
         val resume = MobilePlaybackPolicy.resumePosition(sameFilm, player.currentPosition, vm.library.progress(film.id))
@@ -192,7 +208,7 @@ fun MobilePlayerScreen(vm: CinemaViewModel) {
     LaunchedEffect(film.id) { controlsVisible = true; scrubbing = false; panel = null; interact() }
     LaunchedEffect(notice) { if (notice != null) { delay(2_400); notice = null } }
     LaunchedEffect(controlsVisible, lastInteraction, playing, panel, scrubbing, buffering, playerError, episodesOpen) {
-        if (controlsVisible && playing && panel == null && !scrubbing && !episodesOpen && !buffering && playerError == null) {
+        if (controlsVisible && (playing || (!player.playWhenReady && !ended && player.playbackState == Player.STATE_READY)) && panel == null && !scrubbing && !episodesOpen && !buffering && playerError == null) {
             val remaining = 3_500L - (android.os.SystemClock.uptimeMillis() - lastInteraction)
             if (remaining > 0) delay(remaining)
             controlsVisible = false
@@ -235,6 +251,20 @@ fun MobilePlayerScreen(vm: CinemaViewModel) {
                     if (drag < -40.dp.toPx()) { episodesOpen = true; drag = 0f }
                 })
             })
+        val paused = !playing && !ended && !buffering && !scrubbing && playerError == null &&
+            !player.playWhenReady && player.playbackState == Player.STATE_READY && panel == null && !episodesOpen
+        if (paused && !controlsVisible) {
+            val work = vm.selected?.takeIf { it.id == film.seriesId } ?: film
+            val summary by produceState(work.description, work.id) { value = vm.describe(work) }
+            Column(Modifier.align(Alignment.TopStart).displayCutoutPadding().padding(22.dp)
+                .widthIn(max = 350.dp).clip(RoundedCornerShape(18.dp)).background(Color.Black.copy(.53f)).padding(12.dp)) {
+                PhoneTitleArt(vm, work, Modifier.width(164.dp).height(54.dp))
+                val facts = listOf(work.year, work.imdbRating.ifBlank { work.rating }.let { if (it.isBlank()) "" else "★ $it" })
+                    .filter(String::isNotBlank).joinToString(" · ")
+                if (facts.isNotEmpty()) PText(facts, 13.sp, weight = androidx.compose.ui.text.font.FontWeight.Bold)
+                if (summary.isNotBlank()) PText(summary, 12.sp, lines = 2)
+            }
+        }
         AnimatedVisibility(controlsVisible, enter = fadeIn(tween(200)), exit = fadeOut(tween(200))) {
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
                 0f to Color.Black.copy(alpha = .70f), .26f to Color.Transparent,
@@ -342,10 +372,24 @@ fun MobilePlayerScreen(vm: CinemaViewModel) {
             onDismiss = { panel = null; interact() }) {
             when (shown) {
                 MobilePanel.Quality -> {
+                    fun select(index: Int, preference: String) {
+                        saveProgress()
+                        choice.reset()
+                        rejected.clear()
+                        automatic = preference == "تلقائي"
+                        vm.chooseQuality(preference)
+                        qualityIndex = index
+                        panel = null
+                        interact()
+                    }
+                    if (vm.streams.isNotEmpty()) MobileOption("تلقائي", automatic) {
+                        select(autoIndex(), "تلقائي")
+                    }
                     vm.streams.forEachIndexed { index, stream ->
-                        MobileOption(stream.resolution, index == qualityIndex) {
-                            saveProgress(); qualityChosen = true; vm.chooseQuality(stream.resolution); qualityIndex = index; panel = null
-                        }
+                        if (stream.url !in rejected && stream.resolution != "تلقائي")
+                            MobileOption(stream.resolution, !automatic && index == qualityIndex) {
+                                select(index, stream.resolution)
+                            }
                     }
                     MobileOption("السرعة: ${PlaybackSpeed.label(speed)}", false) { interact(); speed = PlaybackSpeed.next(speed) }
                 }

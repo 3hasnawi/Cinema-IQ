@@ -164,20 +164,30 @@ private fun MobileBrowse(vm: CinemaViewModel) {
     val revision = vm.libraryRevision
     val recent = remember(revision) { vm.library.recent() }
     val libraryFilms = remember(revision, vm.librarySection) { vm.libraryItems() }
-    val featured = remember(vm.shelves) { phoneFeaturedFilms(vm.shelves) }
+    val fallback = remember(vm.shelves) { phoneFeaturedFilms(vm.shelves) }
+    LaunchedEffect(vm.page, vm.sourceChoice, vm.shelves, vm.demo) {
+        if (!vm.demo && vm.page == Page.Home && vm.shelves.isNotEmpty()) vm.loadTvHighlights(tvHeroCandidates(vm.shelves))
+    }
+    val featured = if (vm.page == Page.Home && !vm.demo) vm.tvHighlights.ifEmpty { fallback } else fallback
     // Sharper artwork and missing synopses from TMDB for what is on screen first; bounded so a long list stays cheap.
     LaunchedEffect(featured, vm.shelves) {
         vm.enrich(featured + vm.shelves.take(4).flatMap { it.films.take(6) })
     }
-    // Search and My List are 3-column poster grids; the other pages are shelves.
-    val grid = vm.page == Page.Search || vm.page == Page.Library
+    // Keep long Vodu catalogs in a paged grid instead of one unbounded horizontal shelf.
+    val voduGrid = vm.sourceChoice == SourceChoice.VODU && vm.page in listOf(Page.Movies, Page.Series)
+    val grid = vm.page == Page.Search || vm.page == Page.Library || voduGrid
     val gridFilms = when (vm.page) {
         Page.Library -> vm.filter.apply(libraryFilms)
         Page.Search -> vm.filter.apply(vm.shelves.flatMap { it.films }.distinctBy { it.id })
-        else -> emptyList()
+        else -> if (voduGrid) vm.shelves.flatMap { it.films }.distinctBy { it.id } else emptyList()
     }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 120.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        if (vm.page == Page.Home && featured.isNotEmpty()) item(key = "hero") { MobileHero(vm, featured) { PhoneTopBar(vm) } }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val heroVisible by remember(listState) { derivedStateOf {
+        val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
+        first?.key == "hero" && first.offset + first.size > first.size / 2
+    } }
+    LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = 120.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        if (vm.page == Page.Home && featured.isNotEmpty()) item(key = "hero") { MobileHero(vm, featured, heroVisible) { PhoneTopBar(vm) } }
         else item(key = "bar") {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 PhoneTopBar(vm)
@@ -186,7 +196,6 @@ private fun MobileBrowse(vm: CinemaViewModel) {
                 if (vm.page == Page.Library) PText(vm.librarySection.description, 13.sp, Brand.TextTertiary, modifier = Modifier.padding(horizontal = 20.dp))
             }
         }
-        if (vm.page == Page.Explore) item(key = "iptv") { com.cinemaplus.rebuilt.ui.iptv.IptvMobileEntry() }
         if (vm.page == Page.Library) item(key = "sections") {
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 LibrarySection.entries.forEach { section -> PhoneFilterChip(section.label, vm.librarySection == section) { vm.chooseLibrarySection(section) } }
@@ -206,7 +215,7 @@ private fun MobileBrowse(vm: CinemaViewModel) {
                 }
             }
         }
-        if (grid && (gridFilms.isNotEmpty() || vm.filter.active)) item(key = "filters") {
+        if (grid && !voduGrid && (gridFilms.isNotEmpty() || vm.filter.active)) item(key = "filters") {
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 KindFilter.entries.forEach { kind -> PhoneFilterChip(kind.label, vm.filter.kind == kind) { vm.filter = vm.filter.copy(kind = kind) } }
                 PhoneFilterChip("الترتيب: ${vm.filter.sort.label}", false) { vm.cycleSort() }
@@ -232,6 +241,7 @@ private fun MobileBrowse(vm: CinemaViewModel) {
                 PText(when {
                     vm.page == Page.Library && vm.librarySection == LibrarySection.Watched -> "لا توجد أعمال مكتملة في سجل المشاهدة بعد."
                     vm.page == Page.Library -> "أضف أعمالاً من صفحة التفاصيل."
+                    voduGrid -> "لا توجد أعمال"
                     typed.isBlank() -> "اكتب اسم العمل للبحث"
                     else -> "لا توجد نتائج"
                 }, 14.sp, Brand.TextTertiary, lines = 2, modifier = Modifier.padding(horizontal = 20.dp))
@@ -245,6 +255,12 @@ private fun MobileBrowse(vm: CinemaViewModel) {
                             PhoneContinueCard(vm.withArtwork(film), vm.library.fraction(film.id), onLongClick = { vm.showRecentOptions(film) }) { vm.play(film) }
                         }
                     }
+                }
+            }
+            if (vm.sourceChoice == SourceChoice.VODU && vm.page in listOf(Page.Home, Page.Explore)) item(key = "vodu-full") {
+                Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PhoneFilterChip("كل أفلام فودو", false) { vm.navigate(Page.Movies) }
+                    PhoneFilterChip("كل المسلسلات", false) { vm.navigate(Page.Series) }
                 }
             }
             items(vm.shelves, key = { it.id }) { shelf ->
@@ -335,12 +351,16 @@ private fun MobileDetails(vm: CinemaViewModel) {
     var expanded by remember(film.id) { mutableStateOf(false) }
     // A new list state per title, so opening a similar title starts at its top instead of the previous scroll offset.
     val listState = remember(film.id) { androidx.compose.foundation.lazy.LazyListState() }
+    val artworkVisible by remember(listState) { derivedStateOf {
+        val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
+        first?.key == "top" && first.offset + first.size > first.size / 2
+    } }
     LazyColumn(Modifier.fillMaxSize().background(Brand.Background), state = listState, contentPadding = PaddingValues(bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item(key = "top") { PhoneDetailsArtwork(film, vm.trailerPreview && !showTrailer) { vm.backDetail() } }
+        item(key = "top") { PhoneDetailsArtwork(vm, film, vm.trailerPreview && !showTrailer && artworkVisible) { vm.backDetail() } }
         item(key = "info") {
             Column(Modifier.padding(horizontal = 20.dp).padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                PText(mediaTitle(film), 26.sp, weight = FontWeight.Bold, lines = 2)
+                PhoneTitleArt(vm, film, Modifier.width(195.dp).height(64.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(4.dp),
                     itemVerticalAlignment = Alignment.CenterVertically) {
                     PhoneRating(film.imdbRating.ifBlank { film.rating }, glass = false)
@@ -357,7 +377,7 @@ private fun MobileDetails(vm: CinemaViewModel) {
                 }
                 val synopsis = film.description.ifBlank { if (vm.detailBusy) "جارٍ تحميل التفاصيل…" else "لا يتوفر وصف لهذا العمل." }
                 Column(Modifier.clickable { expanded = !expanded }) {
-                    PText(synopsis, 14.sp, Brand.TextSecondary, lines = if (expanded) Int.MAX_VALUE else 3)
+                    PText(synopsis, 13.sp, Brand.TextSecondary, weight = FontWeight.Light, lines = if (expanded) Int.MAX_VALUE else 3)
                     if (synopsis.length > 120) PText(if (expanded) "أقل" else "المزيد", 14.sp, Color.White, FontWeight.SemiBold)
                 }
                 val castLine = when {
@@ -410,40 +430,22 @@ private fun MobileDetails(vm: CinemaViewModel) {
 
 /** 16:9 top of the details page: muted trailer (when enabled) over the artwork, back and mute buttons. */
 @Composable
-private fun PhoneDetailsArtwork(film: Film, trailerAllowed: Boolean, onBack: () -> Unit) {
-    var ids by remember(film.id) { mutableStateOf<List<String>>(emptyList()) }
-    var index by remember(film.id) { mutableIntStateOf(0) }
-    var playing by remember(film.id) { mutableStateOf(false) }
-    var muted by remember(film.id) { mutableStateOf(true) }
-    LaunchedEffect(film.id, trailerAllowed) {
-        playing = false
-        ids = if (trailerAllowed) runCatching { TrailerResolver.candidates(film) }.getOrDefault(emptyList()) else emptyList()
-    }
+private fun PhoneDetailsArtwork(vm: CinemaViewModel, film: Film, trailerAllowed: Boolean, onBack: () -> Unit) {
     Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Brand.Raised)) {
-        val id = ids.getOrNull(index)
-        if (trailerAllowed && id != null) key(id, muted) {
-            TrailerPreview(id, Modifier.fillMaxSize(), muted = muted,
-                onPlaying = { playing = true; TrailerResolver.markWorking(film.id, id) },
-                onFailed = { if (index + 1 < ids.size) index++ else ids = emptyList() })
-        }
-        if (!playing) AsyncImage(film.backdrop.ifBlank { film.poster }, mediaTitle(film), Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        PhonePreview(vm, film, trailerAllowed, film.backdrop.ifBlank { film.poster })
         Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(90.dp)
             .background(Brush.verticalGradient(listOf(Color.Transparent, Brand.Background))))
         Box(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(16.dp).size(36.dp).clip(CircleShape)
             .background(Brand.Background.copy(alpha = .6f)).clickable(onClick = onBack), contentAlignment = Alignment.Center) {
             Icon(Icons.Rounded.ArrowForward, "رجوع", Modifier.size(20.dp), tint = Color.White)
         }
-        if (playing) Box(Modifier.align(Alignment.BottomEnd).padding(start = 16.dp, end = 16.dp, bottom = 20.dp).size(32.dp).clip(CircleShape)
-            .background(Brand.Background.copy(alpha = .6f)).border(1.dp, Brand.GlassStroke, CircleShape)
-            .clickable { muted = !muted }, contentAlignment = Alignment.Center) {
-            SpeakerGlyph(muted, Color.White)
-        }
+
     }
 }
 
 /** Speaker drawn in code (the icon set has none); a slash when muted. */
 @Composable
-private fun SpeakerGlyph(muted: Boolean, tint: Color) {
+internal fun SpeakerGlyph(muted: Boolean, tint: Color) {
     Canvas(Modifier.size(16.dp).semantics { contentDescription = if (muted) "تشغيل الصوت" else "كتم الصوت" }) {
         val w = size.width; val h = size.height
         val body = Path().apply {
@@ -659,11 +661,10 @@ private fun PhoneSwitchRow(title: String, checked: Boolean, onChange: (Boolean) 
 /** Browse by mood on the phone: a two-column grid of moods, then the matching shelves. */
 @Composable
 private fun MobileExplore(vm: CinemaViewModel) {
-    if(vm.sourceChoice == SourceChoice.DAWWIRLI) { MobileBrowse(vm); return }
+    if (vm.sourceChoice == SourceChoice.DAWWIRLI || vm.sourceChoice == SourceChoice.VODU) { MobileBrowse(vm); return }
     val mood = vm.exploreMood
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 120.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item { PhoneTopBar(vm) }
-        item { com.cinemaplus.rebuilt.ui.iptv.IptvMobileEntry() }
         item { PageHeader(mood?.title ?: "استكشاف", mood?.subtitle ?: pageSubtitle(Page.Explore), Modifier.padding(horizontal = 16.dp)) }
         if (mood == null) {
             items(com.cinemaplus.rebuilt.data.Moods.all.chunked(2), key = { it.first().id }) { row ->
