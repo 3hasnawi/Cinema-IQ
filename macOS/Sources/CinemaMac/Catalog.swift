@@ -14,3 +14,19 @@ struct Catalog {
         failed = false
     }
 }
+
+extension Catalog {
+    /// The two Vodu listings are independent. A failed category must not hide the other one.
+    static func home(_ client: SourceClient, source: ContentSource) async -> [Shelf] {
+        guard source == .vodu else {
+            return (try? await client.home(source, prioritizeFeaturedMovies: true)) ?? []
+        }
+        async let films = try? client.catalog(.vodu, series: false, query: "", page: 1)
+        async let shows = try? client.catalog(.vodu, series: true, query: "", page: 1)
+        let lists = await (films, shows)
+        return [
+            Shelf(id: "movies", title: "أحدث الأفلام", items: lists.0 ?? []),
+            Shelf(id: "series", title: "أحدث المسلسلات", items: lists.1 ?? [])
+        ].filter { !$0.items.isEmpty }
+    }
+}
