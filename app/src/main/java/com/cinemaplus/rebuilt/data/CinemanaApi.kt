@@ -62,6 +62,7 @@ class CinemanaApi(private val tokenProvider: () -> String? = { null }) {
             async { runCatching { Shelf("genre-${if (series) "s" else "m"}-${category.id}", category.title, catalog(series, "", 1, category.id)) }.getOrNull() }
         }.awaitAll().filterNotNull().filter { it.films.isNotEmpty() }
     }
+    suspend fun playbackDetail(film: Film): Film = if (VoduApi.owns(film.id)) vodu.playback(film) else detail(film)
     suspend fun detail(film: Film): Film {
         if (DawwirliMapper.owns(film.id)) return daw.detail(film)
         if (VoduApi.owns(film.id)) return vodu.detail(film)

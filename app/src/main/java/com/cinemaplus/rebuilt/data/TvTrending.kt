@@ -70,6 +70,8 @@ internal class TvTrending(private val api: CinemanaApi, private val directory: F
             val match = local ?: when (source) {
                 SourceChoice.DAWWIRLI -> api.dawwirliCatalog(entry.series, entry.name, 1)
                 SourceChoice.VODU -> api.voduCatalog(entry.series, entry.name, 1)
+                    .filter { it.title.trim().equals(entry.name, true) }.take(2)
+                    .mapNotNull { card -> attempt { api.detail(card) } }
                 else -> api.catalog(entry.series, entry.name, 1)
             }.firstOrNull(entry::matches) ?: return@attempt null
             val film = match.copy(artworkIMDbId = entry.id, episode = 0)

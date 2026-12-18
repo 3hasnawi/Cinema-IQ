@@ -10,6 +10,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
@@ -92,7 +93,12 @@ internal fun TvLightSignature(opening: TvOpening, onFinished: () -> Unit) {
         finish()
     }
     // Read time during drawing only. The live home stays composed under the aperture.
-    Canvas(Modifier.fillMaxSize().onGloballyPositioned { opening.origin = it.positionInRoot() }) {
+    Canvas(Modifier.fillMaxSize().pointerInput(Unit) {
+        // The live page under the opening animation must not receive an accidental tap.
+        awaitPointerEventScope {
+            while (true) awaitPointerEvent().changes.forEach { it.consume() }
+        }
+    }.onGloballyPositioned { opening.origin = it.positionInRoot() }) {
         val scale = min(size.width / 1280f, size.height / 720f)
         val shift = center - Offset(640f, 360f) * scale
         val target = opening.watchCenter?.let { (it - opening.origin - shift) / scale }

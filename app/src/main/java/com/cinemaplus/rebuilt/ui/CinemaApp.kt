@@ -109,15 +109,9 @@ internal val LocalCinemaTypeface = staticCompositionLocalOf { Cairo }
     LaunchedEffect(cloudProfilesRevision, cloudUid) { activeId = store.activeId }
     // The shell owns startup so returning from playback does not replay the intro.
     var introDone by rememberSaveable { mutableStateOf(false) }
-    if (!television && !introDone) {
-        // Start the profile's data loading while the animation plays.
-        if (!picking) viewModel<CinemaViewModel>(key = "profile-${cloudUid ?: "local"}-$activeId")
-        AppIntro { introDone = true }
-        return
-    }
-    val showingTvIntro = television && !introDone
-    val opening = if (showingTvIntro) remember { TvOpening() } else null
-    Box(Modifier.onPreviewKeyEvent { showingTvIntro && it.key != Key.Back }) {
+    val showingIntro = !introDone
+    val opening = if (showingIntro) remember { TvOpening() } else null
+    Box(Modifier.onPreviewKeyEvent { showingIntro && it.key != Key.Back }) {
         if (picking) {
             ProfilePicker(store) { chosen -> store.activeId = chosen.id; activeId = chosen.id; picking = false }
         } else {
@@ -127,7 +121,7 @@ internal val LocalCinemaTypeface = staticCompositionLocalOf { Cairo }
             // Another profile may have signed the shared account in or out while this one was in the background.
             LaunchedEffect(vm, cloudProfilesRevision) { vm.refreshAccount(); vm.refreshProfile(); vm.syncWatchNext() }
             CompositionLocalProvider(LocalProfileSwitch provides { picking = true }, LocalTvOpening provides opening) {
-                CinemaApp(vm, television, handleLaunchRequest = !showingTvIntro)
+                CinemaApp(vm, television, handleLaunchRequest = !showingIntro)
             }
         }
         if (opening != null) TvLightSignature(opening) { introDone = true }

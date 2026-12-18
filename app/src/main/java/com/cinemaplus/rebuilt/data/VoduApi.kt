@@ -2,7 +2,6 @@ package com.cinemaplus.rebuilt.data
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
@@ -14,9 +13,9 @@ class VoduApi {
     private val client = Http.client(12, 20, 30)
     private val cache = LinkedHashMap<String, Pair<Long, Document>>()
 
-    private suspend fun page(params: Map<String, String>, fresh: Boolean = false): Document = withContext(Dispatchers.IO) {
+    private suspend fun page(path: String, params: Map<String, String> = emptyMap(), fresh: Boolean = false): Document = withContext(Dispatchers.IO) {
         val url = okhttp3.HttpUrl.Builder().scheme("https").host("movie.vodu.me")
-            .addPathSegment("index.php").apply { params.forEach { (key, value) -> addQueryParameter(key, value) } }.build()
+            .addPathSegments(path).apply { params.forEach { (key, value) -> addQueryParameter(key, value) } }.build()
         synchronized(cache) { if (fresh) null else cache[url.toString()] }?.takeIf { it.first > System.nanoTime() }?.let { return@withContext it.second }
         val doc = NetworkErrors.retryOnce {
             client.newCall(Request.Builder().url(url).build()).executeCancellable().use { response ->
@@ -26,27 +25,42 @@ class VoduApi {
             }
         }
         synchronized(cache) {
-            if (cache.size >= 64) cache.remove(cache.keys.first())
+            if (cache.size >= 12) cache.remove(cache.keys.first())
             cache[url.toString()] = (System.nanoTime() + TimeUnit.MINUTES.toNanos(5)) to doc
         }
         doc
     }
 
-    private suspend fun title(id: String, fresh: Boolean = false): Document = page(mapOf("do" to "view", "type" to "post", "id" to parentId(id)), fresh)
+    private suspend fun title(id: String, fresh: Boolean = false) = page("item/${parentId(id)}", fresh = fresh)
 
     suspend fun catalog(series: Boolean, query: String, pageNumber: Int): List<Film> {
-        val params = mutableMapOf("do" to "list", "type" to if (series) "1" else "0", "page" to pageNumber.toString())
-        if (query.isNotBlank()) params["title"] = query
-        return VoduParser.catalog(page(params), series)
+        require(pageNumber > 0)
+        val params = mutableMapOf("page" to pageNumber.toString())
+        val path = if (query.isNotBlank()) {
+            params["q"] = query.trim()
+            params["media_type"] = if (series) "series" else "movie"
+            "search"
+        } else if (series) "series" else "movies"
+        return VoduPages.catalog(page(path, params), series)
     }
 
-    suspend fun detail(film: Film): Film = VoduParser.detail(title(film.id), film)
-    suspend fun seasons(id: String, fresh: Boolean = false): List<Season> = VoduParser.seasons(title(id, fresh), parentId(id))
-    suspend fun streams(id: String): List<Stream> {
-        val doc = title(id)
-        val anchor = VoduParser.playAnchor(doc, id) ?: return emptyList()
-        return VoduParser.streams(anchor)
+    suspend fun detail(film: Film): Film = if (film.id.count { it == ':' } == 2) film
+        else VoduPages.detail(title(film.id), film)
+
+    suspend fun seasons(id: String, fresh: Boolean = false) = VoduPages.seasons(title(id, fresh), parentId(id))
+
+    private suspend fun player(id: String): Document {
+        val parent = parentId(id)
+        val episode = id.split(':').getOrNull(2)
+        return page(if (episode == null) "play/$parent" else "play/episode/$episode")
     }
+
+    suspend fun playback(film: Film): Film {
+        val item = detail(film)
+        return item.copy(subtitles = VoduPages.subtitles(player(film.id)))
+    }
+
+    suspend fun streams(id: String) = VoduPages.streams(player(id))
 
     companion object {
         const val BASE = "https://movie.vodu.me/"
