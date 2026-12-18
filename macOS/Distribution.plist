@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>com.cinemaplus.rebuilt.mac</string>
-<key>CFBundleShortVersionString</key><string>1.0.1</string>
-<key>CFBundleVersion</key><string>3</string>
+<key>CFBundleShortVersionString</key><string>1.0.2</string>
+<key>CFBundleVersion</key><string>4</string>
 <key>SUFeedURL</key><string>https://raw.githubusercontent.com/3hasnawi/Cinema-IQ/main/macOS/updates.xml</string>
 <key>SUPublicEDKey</key><string>fK0+FCirAGr1gIOO2K6phnOkeSTT5L+B/A2sZkXkVc0=</string>
 <key>SUEnableAutomaticChecks</key><true/>
