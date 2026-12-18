@@ -549,7 +549,7 @@ struct Desktop:View {
     func load() async {
         rows=[];heroes=[];index=0;busy=true;message=""
         let src=provider
-        let found=(try? await client.home(src,prioritizeFeaturedMovies:true)) ?? []
+        let found=await Catalog.home(client,source:src)
         guard !Task.isCancelled else{return}
         rows=found;busy=false
         if found.isEmpty {message="تعذّر الاتصال بـ\(src.title). جرّب مصدراً آخر.";return}

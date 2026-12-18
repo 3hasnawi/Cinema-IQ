@@ -161,7 +161,20 @@ enum TVTrends {
         item.artworkIMDbID = item.artworkIMDbID ?? candidate.entry?.imdb_id
         var seasons: [Season] = []
         var target = item
-        if item.isSeries {
+        // Vodu grid cards carry only a title and poster. Read the item page once
+        // for the wide artwork, trailer and (for a show) the actual episode ID.
+        if (try? ContentSource.owner(of: item.id)) == .vodu {
+            if let detail = try? await client.detail(item), !Task.isCancelled {
+                item = detail.0
+                seasons = detail.1
+            }
+            if item.isSeries {
+                guard let first = seasons.first?.episodes.first else { return nil }
+                target = first
+            } else {
+                target = item
+            }
+        } else if item.isSeries {
             item.episode = 0
             guard let detail = try? await client.detail(item), !Task.isCancelled,
                   let episode = detail.1.first?.episodes.first else { return nil }
