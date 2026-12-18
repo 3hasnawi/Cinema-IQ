@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -38,9 +39,20 @@ public struct SkipSegments: Codable, Equatable, Sendable {
 public enum IntroDBParser {
     /// An IntroDB `segments` answer; it must be for the same title (and season and episode) that was asked for.
     public static func parse(_ data: Data, imdbID: String, season: Int, episode: Int, movie: Bool) -> SkipSegments {
+        validated(data, imdbID: imdbID, season: season, episode: episode, movie: movie) ?? SkipSegments()
+    }
+
+    /// A rejected response must not suppress a retry for six hours. A matching response can legitimately have no timings.
+    static func validated(_ data: Data, imdbID: String, season: Int, episode: Int, movie: Bool) -> SkipSegments? {
         guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              object["imdb_id"] as? String == imdbID, (object["is_movie"] as? Bool ?? false) == movie else { return SkipSegments() }
-        if !movie && (number(object["season"]) != Double(season) || number(object["episode"]) != Double(episode)) { return SkipSegments() }
+              object["imdb_id"] as? String == imdbID,
+              let flag = object["is_movie"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(),
+              flag.boolValue == movie else { return nil }
+        if let type = object["media_type"], type as? String != (movie ? "movie" : "tv") { return nil }
+        if !movie {
+            guard season > 0, episode > 0, number(object["season"]) == Double(season),
+                  number(object["episode"]) == Double(episode) else { return nil }
+        }
         func segment(_ name: String) -> (Double, Double)? {
             guard let part = object[name] as? [String: Any] else { return nil }
             func edge(_ key: String) -> Double? {
@@ -55,7 +67,7 @@ public enum IntroDBParser {
         return SkipSegments(introStart: intro?.0, introEnd: intro?.1, creditsStart: segment("outro")?.0)
     }
     static func number(_ value: Any?) -> Double? {
-        if let n = value as? NSNumber { return n.doubleValue }
+        if let n = value as? NSNumber { return CFGetTypeID(n) == CFBooleanGetTypeID() ? nil : n.doubleValue }
         if let s = value as? String { return Double(s) }
         return nil
     }
@@ -87,7 +99,9 @@ public actor IntroDBClient {
         request.setValue("Cinema-iQ/IntroDB", forHTTPHeaderField: "User-Agent")
         guard let reply = try? await URLSession.shared.data(for: request),
               let status = (reply.1 as? HTTPURLResponse)?.statusCode, status == 200 || status == 404 else { return SkipSegments() }
-        let found = status == 404 ? SkipSegments() : IntroDBParser.parse(reply.0, imdbID: imdbID, season: season, episode: episode, movie: movie)
+        guard let found = status == 404 ? SkipSegments() : IntroDBParser.validated(
+            reply.0, imdbID: imdbID, season: season, episode: episode, movie: movie
+        ) else { return SkipSegments() }
         cache[key] = Entry(segments: found, at: Date())
         if cache.count > 300 { for old in cache.sorted(by: { $0.value.at < $1.value.at }).prefix(cache.count - 300).map(\.key) { cache[old] = nil } }
         if let cacheURL { try? JSONEncoder().encode(cache).write(to: cacheURL, options: .atomic) }
