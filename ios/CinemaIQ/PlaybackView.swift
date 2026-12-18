@@ -6,6 +6,7 @@ import CinemaCore
 /// The picture only; the controls are drawn by SwiftUI.
 struct VideoSurface: UIViewRepresentable {
     let player: AVPlayer
+    var renditionLayer: AVPlayerLayer?
     final class PlayerView: UIView {
         override static var layerClass: AnyClass { AVPlayerLayer.self }
         var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
@@ -17,7 +18,14 @@ struct VideoSurface: UIViewRepresentable {
         view.playerLayer.player = player
         return view
     }
-    func updateUIView(_ view: PlayerView, context: Context) { view.playerLayer.player = player }
+    func updateUIView(_ view: PlayerView, context: Context) {
+        if let layer = renditionLayer, layer.superlayer == nil {
+            layer.frame = view.bounds
+            layer.videoGravity = .resizeAspect
+            view.layer.addSublayer(layer)
+        }
+        if view.playerLayer.player !== player { view.playerLayer.player = player }
+    }
 }
 
 /// AirPlay button.
@@ -64,6 +72,10 @@ struct PlaybackView: View {
     @State private var optionsHeight: CGFloat = 0
     @State private var qualityMode = VideoQuality.automatic
     @State private var automaticQuality = true
+    @State private var adaptiveModes: [VideoQuality] = []
+    @State private var qualityCheck: Task<Void, Never>?
+    @State private var pauseBrand: TVBranding?
+    @AppStorage("ios.subtitle.lift") private var subtitleLift = 0.0
     @AppStorage(PhonePlaybackPreference.qualityKey) private var preferredQuality = VideoQuality.automatic.rawValue
     @AppStorage(SubtitlePreference.sizeKey) private var subtitleSize = 20.0
     @AppStorage(SubtitlePreference.languageKey) private var subtitleLanguage = "ar"
@@ -97,7 +109,10 @@ struct PlaybackView: View {
         ZStack {
             Color.black.ignoresSafeArea()
             if !exiting {
-            PlaybackVideoSurface(controller: controller)
+            Group {
+                if controller.usesCompatibility { CompatibilityVideoSurface(playback: controller.compatibility) }
+                else { VideoSurface(player: controller.player, renditionLayer: controller.renditionLayer) }
+            }
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
                 .accessibilityElement(children: .ignore)
@@ -119,8 +134,8 @@ struct PlaybackView: View {
             subtitleLayer
             if pausedInformation && !controlsVisible {
                 VStack(alignment: .leading) {
-                    Text(selection.series?.title ?? fetchedSeries?.title ?? current.title)
-                        .font(.title3.bold()).lineLimit(2)
+                    PhoneTitleMark(title: selection.series?.title ?? fetchedSeries?.title ?? current.title,
+                                   logo: pauseBrand?.mark, compact: true)
                     Spacer()
                     if pauseFactsVisible {
                         MoviePauseFacts(media: current, info: overlayInfo, showOverview: !compactPlayer && controller.cue == nil)
@@ -243,8 +258,24 @@ struct PlaybackView: View {
             try? await Task.sleep(for: .seconds(4))
             if !Task.isCancelled { withAnimation(.easeInOut(duration: 0.3)) { controlsVisible = false } }
         }
+        .task(id: streams.first(where: VideoQuality.looksLikeHLS)?.id) {
+            adaptiveModes = []
+            guard let stream = streams.first(where: VideoQuality.looksLikeHLS),
+                  let variants = try? await AVURLAsset(url: stream.url).load(.variants),
+                  !Task.isCancelled else { return }
+            let heights = Set(variants.compactMap { $0.videoAttributes?.presentationSize.height })
+            adaptiveModes = VideoQuality.allCases.filter { mode in
+                guard let height = mode.height else { return false }
+                return heights.contains(CGFloat(height))
+            }
+        }
         .task(id: current.id) { await start(current) }
         .task(id: "queue-\(current.id)") { await loadQueue(current) }
+        .task(id: "pause-logo-\(current.id)") {
+            pauseBrand = nil
+            let found = await PhoneTrailer.artwork(selection.series ?? fetchedSeries ?? current)
+            if !Task.isCancelled { pauseBrand = found }
+        }
         .task(id: "pause-info-\(current.id)-\(fetchedSeries?.id ?? "")") {
             overlayInfo = nil
             let identity = current.id
@@ -275,15 +306,15 @@ struct PlaybackView: View {
         }
         .onAppear { previousIdleSetting = UIApplication.shared.isIdleTimerDisabled; UIApplication.shared.isIdleTimerDisabled = true }
         .onChange(of: phase) { _, value in
-            if value != .active { controller.persist(); controller.pause(); UIApplication.shared.isIdleTimerDisabled = previousIdleSetting }
+            if value != .active { qualityCheck?.cancel(); controller.persist(); controller.pause(); UIApplication.shared.isIdleTimerDisabled = previousIdleSetting }
             else { UIApplication.shared.isIdleTimerDisabled = true }
         }
-        .onDisappear { exiting = true; controller.close(); UIApplication.shared.isIdleTimerDisabled = previousIdleSetting }
+        .onDisappear { exiting = true; qualityCheck?.cancel(); controller.close(); UIApplication.shared.isIdleTimerDisabled = previousIdleSetting }
     }
 
     private func exitPlayer() {
         guard !exiting else { return }
-        exiting = true; optionsPage = nil; episodesVisible = false
+        exiting = true; qualityCheck?.cancel(); optionsPage = nil; episodesVisible = false
         controller.close()
         dismiss()
     }
@@ -296,6 +327,7 @@ struct PlaybackView: View {
             if let cue = controller.cue {
                 SubtitleText(text: cue, size: subtitleSize, background: subtitleBackground)
                     .padding(.horizontal, 24)
+                    .padding(.bottom, min(subtitleLift, compactPlayer ? 32 : 90))
                     .padding(.bottom, pauseFactsVisible ? pauseFactsHeight + (controlsVisible ? 110 : 60) : (controlsVisible ? 120 : 34))
             }
         }
@@ -443,7 +475,7 @@ struct PlaybackView: View {
                 choiceRow("تلقائي", selected: automaticQuality) { chooseQuality(.automatic); optionsPage = nil }
                     .accessibilityIdentifier("ios.player.quality.auto")
                 if streams.contains(where: VideoQuality.looksLikeHLS) {
-                    ForEach(VideoQuality.allCases.filter { $0 != .automatic }, id: \.rawValue) { mode in
+                    ForEach(adaptiveModes, id: \.rawValue) { mode in
                         choiceRow(mode.title, selected: !automaticQuality && qualityMode == mode) { chooseQuality(mode); optionsPage = nil }
                     }
                 } else {
@@ -483,6 +515,11 @@ struct PlaybackView: View {
             Text("الخلفية").font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.6))
                 .padding(.horizontal, 14).padding(.top, 6)
             chips(SubtitlePreference.backgrounds, selected: subtitleBackground) { subtitleBackground = $0 }
+            HStack {
+                Text("ارتفاع الترجمة").font(.caption.bold())
+                Slider(value: $subtitleLift, in: 0...90, step: 5)
+                    .accessibilityLabel("ارتفاع الترجمة").accessibilityIdentifier("ios.player.subtitle.height")
+            }.padding(.horizontal, 14)
         }
     }
 
@@ -594,21 +631,52 @@ struct PlaybackView: View {
 
     private func chooseQuality(_ mode: VideoQuality) {
         guard let stream = mode.select(from: streams) else { return }
-        qualityMode = mode; automaticQuality = mode == .automatic
-        select(stream)
+        request(stream, mode: mode, automatic: mode == .automatic)
     }
+
     private func choose(_ stream: StreamChoice) {
-        automaticQuality = false
-        qualityMode = VideoQuality.allCases.first { $0.height == VideoQuality.resolution(stream.quality) } ?? .automatic
-        select(stream)
+        let mode = VideoQuality.allCases.first { $0.height == VideoQuality.resolution(stream.quality) } ?? .automatic
+        request(stream, mode: mode, automatic: false)
     }
-    private func select(_ stream: StreamChoice) {
-        guard !exiting else { return }
-        let sameStream = quality == stream.id && controller.error == nil && controller.hasItem
-        quality = stream.id
-        if sameStream { controller.setQuality(maximumHeight: qualityMode.height) }
-        else { open(current, stream: stream, resume: controller.position, playing: controller.playbackRequested) }
+
+    private func request(_ stream: StreamChoice, mode: VideoQuality, automatic: Bool) {
+        qualityCheck?.cancel()
+        controller.notice = nil
+        let mediaID = current.id
+        qualityCheck = Task { @MainActor in
+            var target = stream
+            if !current.isExternal, automatic, let best = await TVPlaybackPreference.automaticStream(streams) { target = best }
+            guard !Task.isCancelled, !exiting, current.id == mediaID, controller.currentMediaID == mediaID else { return }
+            let same = quality == target.id && controller.error == nil && controller.hasItem
+            var prepared = false
+            if !same && controller.hasNativeItem && controller.error == nil && !controller.ended {
+                prepared = await controller.switchRendition(to: target.url)
+                guard !Task.isCancelled, !exiting, current.id == mediaID else { return }
+                if !prepared {
+                    if await TVPlaybackPreference.unavailable(target), !Task.isCancelled {
+                        streams.removeAll { $0.id == target.id }
+                    }
+                    guard !Task.isCancelled else { return }
+                    controller.notice = "تعذّر تبديل الجودة. تستمر المشاهدة بالجودة الحالية."
+                    return
+                }
+            } else if !same && controller.usesCompatibility && controller.error == nil {
+                let unavailable = await TVPlaybackPreference.unavailable(target)
+                guard !Task.isCancelled, !exiting, current.id == mediaID else { return }
+                if unavailable {
+                    streams.removeAll { $0.id == target.id }
+                    controller.notice = "الجودة غير متاحة من المصدر."
+                    return
+                }
+            }
+            qualityMode = mode
+            automaticQuality = automatic
+            quality = target.id
+            if same || prepared { controller.setQuality(maximumHeight: qualityMode.height) }
+            else { open(current, stream: target, resume: controller.position, playing: controller.playbackRequested || controller.error != nil) }
+        }
     }
+
     private var subtitleBinding: Binding<String?> {
         Binding(get: { controller.subtitleID }, set: { controller.selectSubtitle($0, external: externalTracks) })
     }
@@ -671,6 +739,7 @@ struct PlaybackView: View {
 
     private func start(_ media: Media) async {
         guard !exiting else { return }
+        qualityCheck?.cancel()
         controller.close(); controller.resetSubtitles(preferred: subtitleLanguage == "off" ? nil : subtitleLanguage)
         streams = []; externalTracks = []; quality = nil; loading = true; resolutionError = nil; controlsVisible = true
         async let tracks = SourceClient().subtitles(media)
@@ -678,10 +747,14 @@ struct PlaybackView: View {
             let result = try await SourceClient().streams(media)
             try Task.checkCancellation()
             guard !exiting, current.id == media.id else { return }
-            streams = result
+            let available = media.isExternal ? result : await TVPlaybackPreference.available(result)
+            try Task.checkCancellation()
+            streams = available
             qualityMode = VideoQuality(rawValue: preferredQuality) ?? .automatic
             automaticQuality = qualityMode == .automatic
-            guard let first = qualityMode.select(from: result) else { throw CinemaError.noStreams }
+            let choice = automaticQuality && !media.isExternal ? await TVPlaybackPreference.automaticStream(available) : qualityMode.select(from: available)
+            guard !Task.isCancelled, !exiting, current.id == media.id else { return }
+            guard let first = choice else { throw CinemaError.noStreams }
             quality = first.id
             let prior = library.progress[media.id]
             open(media, stream: first, resume: prior?.completed == false ? prior?.seconds ?? 0 : 0)

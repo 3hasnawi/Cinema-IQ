@@ -27,7 +27,8 @@ struct MediaOption: Identifiable, Hashable {
 /// Owns the AVPlayer. Every control of the player (quality, subtitles, audio, speed) goes through here so the
 /// screen has one set of controls instead of the system ones plus an overlay.
 @MainActor final class PlaybackController: ObservableObject {
-    let player = AVPlayer()
+    @Published private(set) var player = AVPlayer()
+    @Published private(set) var renditionLayer: AVPlayerLayer?
     let compatibility = CompatibilityPlayback()
     @Published private(set) var usesCompatibility = false
     @Published private(set) var hasNativeItem = false
@@ -160,6 +161,122 @@ struct MediaOption: Identifiable, Hashable {
         nativeSeeks.reset()
         if resume.isFinite && resume > 0 { nativeSeeks.enqueue(resume) }
         player.replaceCurrentItem(with: item)
+        observeNative(item, shouldPlay: shouldPlay)
+    }
+
+#if os(tvOS) || os(iOS)
+    /// Stage a fixed-file rendition silently. The old player remains attached to
+    /// AVKit until the new one has decoded at the same point on the timeline.
+    func switchRendition(to url: URL) async -> Bool {
+        guard let previous = player.currentItem, previous.status == .readyToPlay,
+              !usesCompatibility, !externalPlayback, !player.isExternalPlaybackActive else { return false }
+        let replacement = AVPlayerItem(url: url)
+        replacement.preferredForwardBufferDuration = 3
+        let candidate = AVPlayer()
+        candidate.appliesMediaSelectionCriteriaAutomatically = false
+        candidate.isMuted = true
+        candidate.automaticallyWaitsToMinimizeStalling = false
+        let layer = AVPlayerLayer(player: candidate)
+        layer.opacity = 0
+        renditionLayer = layer
+        candidate.replaceCurrentItem(with: replacement)
+        let deadline = ProcessInfo.processInfo.systemUptime + 10
+        let timeout = Task { @MainActor in
+            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            candidate.cancelPendingPrerolls()
+            replacement.cancelPendingSeeks()
+            replacement.asset.cancelLoading()
+        }
+        var committed = false
+        defer {
+            timeout.cancel()
+            if !committed {
+                if renditionLayer === layer { renditionLayer = nil }
+                layer.removeFromSuperlayer()
+                candidate.pause()
+                replacement.cancelPendingSeeks()
+                candidate.replaceCurrentItem(with: nil)
+            }
+        }
+        func valid() -> Bool {
+            !Task.isCancelled && player.currentItem === previous && !ended && error == nil &&
+                !player.isExternalPlaybackActive && replacement.status != .failed &&
+                ProcessInfo.processInfo.systemUptime < deadline
+        }
+        while valid() && replacement.status != .readyToPlay {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        guard valid() else { return false }
+        if let oldGroup = audibleGroup, let selected = previous.currentMediaSelection.selectedMediaOption(in: oldGroup),
+           let group = try? await replacement.asset.loadMediaSelectionGroup(for: .audible),
+           let match = group.options.first(where: { $0.displayName == selected.displayName }) {
+            replacement.select(match, in: group)
+        }
+        for _ in 0..<3 {
+            guard valid(), !nativeSeeks.isPending else { return false }
+            let speed = player.rate
+            let now = player.currentTime().seconds
+            guard now.isFinite, speed >= 0 else { return false }
+            candidate.pause()
+            let target = now + Double(speed) * 1.15
+            let time = CMTime(seconds: target, preferredTimescale: 600)
+            let sought = await candidate.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
+            guard sought, valid() else { return false }
+            if speed > 0 {
+                guard await candidate.preroll(atRate: speed), valid() else { return false }
+                let lead = (target - player.currentTime().seconds) / Double(speed)
+                guard lead.isFinite, lead > 0.08, lead < 1.6 else { continue }
+                do { try await Task.sleep(for: .seconds(max(0, lead - 0.18))) } catch { return false }
+                guard valid(), player.rate == speed else { continue }
+                candidate.playImmediately(atRate: speed)
+            }
+            var correcting = false
+            let settleBy = ProcessInfo.processInfo.systemUptime + 2.2
+            while valid() && player.rate == speed && ProcessInfo.processInfo.systemUptime < settleBy {
+                let delta = candidate.currentTime().seconds - player.currentTime().seconds
+                if !delta.isFinite || abs(delta) > 3.0 { break }
+                let running = speed == 0 || (candidate.timeControlStatus == .playing && candidate.currentTime().seconds > target + 0.12)
+                // Correct drift only on the muted player before handing it to AVKit.
+                if running && speed > 0 && !correcting && abs(delta) > 0.075 {
+                    candidate.rate = speed * (delta > 0 ? 0.75 : 1.25)
+                    correcting = true
+                }
+                if running && abs(delta) <= 0.075 && layer.isReadyForDisplay && !nativeSeeks.isPending {
+                    if correcting { candidate.rate = speed }
+                    let muted = player.isMuted
+                    let volume = player.volume
+                    let normalRate = player.defaultRate
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    layer.opacity = 1
+                    CATransaction.commit()
+                    player.isMuted = true
+                    releaseNative(replacing: true)
+                    player = candidate
+                    currentURL = url
+                    player.volume = volume
+                    player.isMuted = muted
+                    rate = normalRate
+                    wantsPlay = speed > 0
+                    replacement.preferredForwardBufferDuration = 0
+                    observeNative(replacement, shouldPlay: false)
+                    player.automaticallyWaitsToMinimizeStalling = true
+                    committed = true
+                    Task { @MainActor [weak self, weak layer] in
+                        try? await Task.sleep(for: .seconds(1.2))
+                        layer?.removeFromSuperlayer()
+                        if self?.renditionLayer === layer { self?.renditionLayer = nil }
+                    }
+                    return true
+                }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        return false
+    }
+#endif
+
+    private func observeNative(_ item: AVPlayerItem, shouldPlay: Bool) {
         hasNativeItem = true
 #if DEBUG
         nativeItemGenerationForTesting += 1
@@ -511,7 +628,7 @@ struct MediaOption: Identifiable, Hashable {
         }
     }
 
-    private func releaseNative() {
+    private func releaseNative(replacing: Bool = false) {
         // Invalidate completion ownership before cancellation invokes its callbacks.
         nativeSeeks.reset()
 #if DEBUG
@@ -520,14 +637,22 @@ struct MediaOption: Identifiable, Hashable {
 #endif
         selectionTask?.cancel(); selectionTask = nil
         player.currentItem?.cancelPendingSeeks()
-        player.currentItem?.asset.cancelLoading()
-        player.pause()
+        if !replacing { player.currentItem?.asset.cancelLoading() }
+        if !replacing { player.pause() }
+#if os(tvOS) || os(iOS)
+        if !replacing {
+            renditionLayer?.removeFromSuperlayer()
+            renditionLayer = nil
+        }
+#endif
         if let timer { player.removeTimeObserver(timer) }; timer = nil
         if let endToken { NotificationCenter.default.removeObserver(endToken) }; endToken = nil
         if let failureToken { NotificationCenter.default.removeObserver(failureToken) }; failureToken = nil
         statusObservation = nil; controlObservation = nil
         legibleGroup = nil; audibleGroup = nil; embeddedSubtitles = []; audioOptions = []; audioID = nil
-        player.replaceCurrentItem(with: nil)
-        hasNativeItem = false
+        if !replacing {
+            player.replaceCurrentItem(with: nil)
+            hasNativeItem = false
+        }
     }
 }

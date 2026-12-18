@@ -5,6 +5,17 @@ public struct Media: Codable, Identifiable, Hashable, Sendable {
     public var title: String
     public var poster = ""
     public var backdrop = ""
+    /// Transient preview supplied by the catalog. Never persist signed trailer addresses.
+    public var trailerURL: URL?
+    public var youtubeTrailerID: String?
+    public var catalogCast: [TMDBPerson] = []
+    public var artworkIMDbID: String?
+    static func preview(_ value: String) -> URL? {
+        guard let url = URL(string: value), url.scheme?.lowercased() == "https",
+              url.host != nil, url.user == nil, url.password == nil,
+              ["m3u8", "mp4", "mov", "m4v"].contains(url.pathExtension.lowercased()) else { return nil }
+        return url
+    }
     public var overview = ""
     public var year = ""
     public var duration = ""
