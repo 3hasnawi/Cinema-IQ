@@ -30,6 +30,10 @@ final class TVMovieCompatibilityTests: XCTestCase {
         let timeline = element("tv.movie.compatibility.timeline")
         let quality = element("tv.movie.compatibility.quality")
         XCTAssertTrue(timeline.exists && quality.exists)
+        let rewind = element("tv.movie.rewind"), forward = element("tv.movie.forward")
+        XCTAssertTrue(rewind.exists && forward.exists)
+        XCTAssertLessThan(rewind.frame.midX, forward.frame.midX)
+        XCTAssertGreaterThan(rewind.frame.midY, timeline.frame.midY)
         XCTAssertLessThanOrEqual(quality.frame.width, 90)
         XCTAssertLessThanOrEqual(quality.frame.height, 90)
         XCTAssertLessThan(quality.frame.midY, timeline.frame.midY)
@@ -38,15 +42,17 @@ final class TVMovieCompatibilityTests: XCTestCase {
         XCTAssertFalse(app.buttons["إخفاء"].exists)
         shot("movie-compatibility-restored-pause-layout")
         remote.press(.up); expectFocus(quality); remote.press(.select)
-        // Query the presented native menu by type first. Searching every application
-        // descendant with a compound label predicate can stall tvOS's AX snapshot service.
-        let menu = app.collectionViews.firstMatch
-        XCTAssertTrue(menu.waitForExistence(timeout: 10))
-        let automatic = menu.cells.firstMatch
+        let automatic = element("tv.popup.option.0")
         XCTAssertTrue(automatic.waitForExistence(timeout: 10))
-        XCTAssertTrue(automatic.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "تلقائي")).firstMatch.exists)
+        XCTAssertTrue(automatic.label.contains("تلقائي"))
         shot("movie-compatibility-quality-menu")
         remote.press(.menu); expectFocus(quality)
+        remote.press(.right)
+        let subtitles = element("tv.movie.compatibility.subtitles")
+        expectFocus(subtitles)
+        remote.press(.select)
+        XCTAssertTrue(element("tv.popup.option.0").waitForExistence(timeout: 5))
+        remote.press(.menu); expectFocus(subtitles)
         remote.press(.menu); expectFocus(surface)
         let before = timeline.value as? String
         remote.press(.right)

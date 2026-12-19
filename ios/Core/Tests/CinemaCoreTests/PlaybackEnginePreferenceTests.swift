@@ -9,14 +9,14 @@ final class PlaybackEnginePreferenceTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: name) }
         defaults.set("compatibility", forKey: "apple.playback.engine.v1")
         XCTAssertEqual(PlaybackEnginePreference.shared.mode(in: defaults), .compatibility)
-        XCTAssertEqual(PlaybackEnginePreference.tvMovies.mode(in: defaults), .automatic)
+        XCTAssertEqual(PlaybackEnginePreference.tvMovies.mode(in: defaults), .apple)
         PlaybackEnginePreference.tvMovies.save(.apple, in: defaults)
         XCTAssertEqual(PlaybackEnginePreference.tvMovies.mode(in: defaults), .apple)
         XCTAssertEqual(PlaybackEnginePreference.shared.mode(in: defaults), .compatibility)
         XCTAssertEqual(defaults.string(forKey: "apple.playback.engine.v1"), "compatibility")
     }
 
-    func testMovieChoiceDoesNotChangeSharedDecoderAndInvalidMovieValueDefaultsToAutomatic() throws {
+    func testMovieChoiceDoesNotChangeSharedDecoderAndInvalidMovieValueDefaultsToApple() throws {
         let name = "cinema.engine.tests." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
@@ -24,8 +24,10 @@ final class PlaybackEnginePreferenceTests: XCTestCase {
         XCTAssertEqual(PlaybackEnginePreference.shared.mode(in: defaults), .automatic)
         PlaybackEnginePreference.shared.save(.apple, in: defaults)
         XCTAssertEqual(PlaybackEnginePreference.tvMovies.mode(in: defaults), .compatibility)
-        defaults.set("invalid", forKey: PlaybackEnginePreference.tvMovies.rawValue)
+        PlaybackEnginePreference.tvMovies.save(.automatic, in: defaults)
         XCTAssertEqual(PlaybackEnginePreference.tvMovies.mode(in: defaults), .automatic)
+        defaults.set("invalid", forKey: PlaybackEnginePreference.tvMovies.rawValue)
+        XCTAssertEqual(PlaybackEnginePreference.tvMovies.mode(in: defaults), .apple)
         XCTAssertEqual(PlaybackEnginePreference.shared.mode(in: defaults), .apple)
     }
 

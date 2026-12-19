@@ -31,8 +31,18 @@ enum SkipTimings {
                 if let found = try? await SourceClient().detail(probe) { work = found.0; foundSeries = found.0 }
             }
         }
+#if os(tvOS)
+        guard !Task.isCancelled, !isEpisode || (foundSeries != nil && media.season > 0) else {
+            return (SkipSegments(), foundSeries)
+        }
+        if isEpisode { work.isSeries = true }
+#endif
         var imdb = await TMDB.shared?.work(for: work)?.imdbID ?? ""
         if imdb.isEmpty { imdb = await omdb?.info(for: work)?.imdbID ?? "" }
+#if os(tvOS)
+        // Simulator builds may lack API keys. Require an exact match on title, year and media type.
+        if imdb.isEmpty, !Task.isCancelled { imdb = await IMDbHeroPoster.identifier(work) ?? "" }
+#endif
         guard !imdb.isEmpty, !Task.isCancelled else { return (SkipSegments(), foundSeries) }
         let segments = await IntroDB.shared.segments(imdbID: imdb, season: media.season, episode: media.episode, movie: !isEpisode)
         return (segments, foundSeries)

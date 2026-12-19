@@ -6,7 +6,7 @@ Reserved: ios/project.yml; a dedicated Top Shelf extension and shared snapshot/r
 
 Coordination: PR #147 changes only the IPTV tab label in TVApp.swift. This task, by the same executor, reserves the independent scene integration lines and will verify a three-way merge against that branch before delivery. PR #148's home/details/artwork files remain untouched. No merge or version bump/export/publication is requested.
 
-App Group sharing is optional: only a correctly signed shared container may expose the active profile's safe artwork/title/ID snapshot to the extension. Never copy authentication or stream URLs. Without an available shared group, the extension can show public featured catalogue content. Signing/runtime availability must be disclosed; a successful simulator test is not a physical Apple TV or free-account signing claim.
+The app and its extension share only the active profile’s bounded shelf metadata. Use a signed App Group or a dedicated Keychain access group. Without either, only public featured content is available.
 
 ## Behavior
 
@@ -20,7 +20,11 @@ App Group sharing is optional: only a correctly signed shared container may expo
 
 Before generating a signed project, register a real App Group on the signing team, enable it for both `com.cinemaplus.rebuilt.tv` and `com.cinemaplus.rebuilt.tv.topshelf`, and use provisioning profiles containing that same group. Set `CINEMAIQ_APP_GROUP` when running XcodeGen. The two existing unsigned export workflows also accept it from the repository's non-secret Actions variable of the same name. No account identifiers or secrets are hardcoded.
 
-Leaving it empty generates empty entitlements, preserving the normal unsigned/sideload workflow. The extension then races the three built-in public catalogues with an eight-second deadline and caches public featured metadata for fifteen minutes (stale fallback up to seven days). Without a shared group, it cannot read the app's account, selected source, or continue-watching history. A correctly signed App Group is required for personalized continue watching. Sideload tools must preserve and re-sign the embedded extension (do not enable atvloadly’s Remove Extensions option); this has not been established on the user's physical device or account.
+For development profiles supporting shared Keychain groups, leave the App Group empty and set `CINEMAIQ_SHELF_KEYCHAIN` to a group of the form `TEAMID1234.<unique-host-bundle-id>.shelf-metadata` before running XcodeGen. The prefix must match both profiles. Never use an existing credential group. Each target keeps its own default group first. The shared item contains the same bounded metadata as the file, is device-only and does not sync. App Group storage takes precedence when both options are set.
+
+Leaving both variables empty generates empty entitlements, preserving the normal unsigned/sideload workflow. The extension then races the three built-in public catalogues with an eight-second deadline and caches public featured metadata for fifteen minutes (stale fallback up to seven days). Public fallback has no access to the selected source or continue-watching history. Sideload tools must preserve and re-sign the embedded extension (do not enable atvloadly’s Remove Extensions option); check the signed extension point against the current Xcode TV Top Shelf template (`com.apple.tv-top-shelf`).
+
+When installing a test build alongside another copy, give both test targets the same unique lower-case Xcode build setting, for example `CINEMA_SHELF_SCHEME=cinemaiq-localtest`. The normal scheme remains `cinemaiq`. A distinct bundle identifier alone does not isolate Home-screen links.
 
 URL delivery uses both the canonical application delegate callbacks (including a cold-launch URL) and the root SwiftUI scene handler. One validated pending URL waits for the profile/window, and duplicate callbacks for the same OS event are coalesced. Debug-only link audit labels contain fixed stages, not URLs or account information.
 

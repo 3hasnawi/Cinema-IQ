@@ -33,7 +33,7 @@ final class TVArtworkFocusTests: XCTestCase {
         let attachment = XCTAttachment(screenshot: capture)
         attachment.name = "portrait-complete-hero-with-edge-markers"; attachment.lifetime = .keepAlways; add(attachment)
     }
-    func testDescriptionIsNotFocusableAndCircularActionsRestoreAfterReading() {
+    func testShortOverviewIsInlineAndActionsExcludeInfo() {
         expectFocus(element("tv.home.showcase")); remote.press(.select)
         let play = element("tv.detail.play"), overview = element("tv.detail.overview")
         expectFocus(play); XCTAssertTrue(overview.waitForExistence(timeout: 20))
@@ -41,13 +41,16 @@ final class TVArtworkFocusTests: XCTestCase {
         XCTAssertFalse(overview.hasFocus)
         XCTAssertFalse(overview.descendants(matching: .any).matching(NSPredicate(format: "hasFocus == true")).firstMatch.exists)
         let trailer = element("tv.detail.trailer"), list = element("tv.detail.list"), story = element("tv.detail.story")
-        focus(trailer); XCTAssertEqual(trailer.frame.width, trailer.frame.height, accuracy: 2)
-        XCTAssertLessThan(trailer.frame.width, 100)
+        focus(trailer)
+        XCTAssertGreaterThan(trailer.frame.width, trailer.frame.height)
+        XCTAssertLessThan(trailer.frame.height, 100)
+        XCTAssertFalse(trailer.frame.intersects(list.frame))
+        XCTAssertEqual(list.frame.width, list.frame.height, accuracy: 2)
         shot("detail-balanced-trailer-icon-and-unframed-description")
-        let storyText = overview.label
-        focus(list); focus(story); remote.press(.select)
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == %@", storyText)).firstMatch.waitForExistence(timeout: 10))
-        remote.press(.menu); expectFocus(story)
+        focus(list)
+        XCTAssertFalse(story.exists)
+        XCTAssertFalse(overview.label.isEmpty)
+        XCTAssertTrue(overview.isHittable)
         focus(play); remote.press(.menu); expectFocus(element("tv.home.showcase"))
     }
     private func coloredFraction(_ image: CGImage, y: CGFloat, pink: Bool) throws -> Double {

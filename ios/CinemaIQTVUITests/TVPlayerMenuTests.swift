@@ -7,7 +7,7 @@ final class TVPlayerMenuTests: XCTestCase {
 
     override func setUp() {
         continueAfterFailure = false
-        app.launchArguments = ["-ios.contentSource.v1", "ext:demo", "--cinema-ui-testing-player",
+        app.launchArguments = ["-tv.player.expanded", "YES", "-ios.contentSource.v1", "ext:demo", "--cinema-ui-testing-player",
                                "-AppleLanguages", "(ar)", "-AppleLocale", "ar_IQ"]
         if name.contains("testLiveTVDecoderPreferenceDoesNotReplaceNativeMoviePlayer") {
             app.launchArguments += ["--cinema-ui-testing-engine-preferences", "-apple.playback.engine.v1", "compatibility",
