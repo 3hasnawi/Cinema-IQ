@@ -4,7 +4,7 @@ import CinemaCore
 
 enum TVShelfContentLoader {
     static func load() async -> (any TVTopShelfContent)? {
-        if let snapshot = TVShelfStorage.read(TVShelfStorage.sharedURL), !snapshot.entries.isEmpty {
+        if let snapshot = TVShelfStorage.sharedSnapshot(), !snapshot.entries.isEmpty {
             return TVShelfRenderer.content(snapshot)
         }
         let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?.appendingPathComponent("public-featured-v1.json")

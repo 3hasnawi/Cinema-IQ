@@ -79,7 +79,7 @@ jobs:
           app=pathlib.Path(os.environ['APP_PATH'])
           host=plistlib.loads((app/'Info.plist').read_bytes())
           ext=plistlib.loads((app/'PlugIns/CinemaIQTopShelf.appex/Info.plist').read_bytes())
-          assert ext['NSExtension']['NSExtensionPointIdentifier']=='com.apple.tv-services'
+          assert ext['NSExtension']['NSExtensionPointIdentifier']=='com.apple.tv-top-shelf'
           assert ext['CFBundleShortVersionString']==host['CFBundleShortVersionString']
           assert ext['CFBundleVersion']==host['CFBundleVersion']
           assert any('cinemaiq' in item.get('CFBundleURLSchemes',[]) for item in host['CFBundleURLTypes'])

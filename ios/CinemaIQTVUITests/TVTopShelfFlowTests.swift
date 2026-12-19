@@ -75,7 +75,7 @@ final class TVTopShelfFlowTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [leftHome], timeout: 45), .completed)
         Thread.sleep(forTimeInterval: 5)
         remote.press(.playPause)
-        let paused = app.staticTexts["tv.player.pausedTitle"]
+        let paused = app.descendants(matching: .any)["tv.player.pausedTitle"]
         XCTAssertTrue(paused.waitForExistence(timeout: 30))
         return paused
     }

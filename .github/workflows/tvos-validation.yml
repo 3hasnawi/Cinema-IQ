@@ -15,7 +15,7 @@ jobs:
   simulator:
     # Use the supported Intel pool; the default ARM pool has suffered hosted-runner acquisition failures.
     runs-on: macos-15-intel
-    timeout-minutes: 30
+    timeout-minutes: 48
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode

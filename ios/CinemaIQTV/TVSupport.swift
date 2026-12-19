@@ -4,14 +4,14 @@ import CinemaCore
 /// Apple TV surfaces: a quiet slate gradient under artwork; Cinema iQ's orange for progress.
 enum TVTheme {
     static let ink = LinearGradient(colors: [
-        Color(red: 0.24, green: 0.29, blue: 0.36),
-        Color(red: 0.14, green: 0.19, blue: 0.27),
-        Color(red: 0.07, green: 0.10, blue: 0.17)
+        Color(red: 0.34, green: 0.40, blue: 0.49),
+        Color(red: 0.225, green: 0.27, blue: 0.35),
+        Color(red: 0.17, green: 0.20, blue: 0.26)
     ], startPoint: .topTrailing, endPoint: .bottomLeading)
-    static let panel = Color(white: 0.13)
-    static let raised = Color(white: 0.2)
+    static let panel = Color(red: 0.25, green: 0.30, blue: 0.38)
+    static let raised = Color(red: 0.32, green: 0.37, blue: 0.45)
     static let accent = Color(red: 1, green: 0x8A / 255, blue: 0x2B / 255)
-    static let muted = Color.white.opacity(0.62)
+    static let muted = Color.white.opacity(0.82)
 }
 
 /// The chosen content source; the same setting key as on the iPhone.
@@ -96,12 +96,20 @@ enum TVTrailers {
 /// Remote artwork filling its frame, with a quiet placeholder while it loads or when there is none.
 struct Artwork: View {
     let url: String
+    var fallback = ""
+    var fitLandscape = false
     var body: some View {
         Rectangle().fill(TVTheme.raised)
             .overlay {
-                if let address = URL(string: url), !url.isEmpty {
-                    AsyncImage(url: address) { phase in
-                        if let image = phase.image { image.resizable().scaledToFill() }
+                Image(systemName: "film").foregroundStyle(.white.opacity(0.25))
+                TVRemoteImage(url: url, fallback: fallback) { image in
+                    if fitLandscape {
+                        ZStack {
+                            image.resizable().scaledToFill().blur(radius: 18).opacity(0.55)
+                            image.resizable().scaledToFit()
+                        }
+                    } else {
+                        image.resizable().scaledToFill()
                     }
                 }
             }
@@ -119,7 +127,7 @@ struct ProgressStrip: View {
                 Rectangle().fill(TVTheme.accent).frame(width: proxy.size.width * min(max(fraction, 0), 1))
             }
         }
-        .frame(height: 8)
+        .frame(height: 5)
     }
 }
 
@@ -156,7 +164,16 @@ struct ErrorState: View {
 
 /// Per-tab navigation paths and the selected tab, so any page can open a title or return a tab to its root.
 @MainActor final class TVRouter: ObservableObject {
+    // Carry the visible carousel across the first native sidebar presentation.
+    var initialHome: (source: String, featured: [Media], index: Int, seasons: [String: [Season]])?
+    @Published var restoreHomeFocus = false
+    func leaveLiveTV() {
+        restoreHomeFocus = true
+        tab = .home
+    }
     @Published var tab = TVTab.home
+    var collections: [Shelf] = []
+    var heroArtwork: (id: String, candidates: [String])?
     @Published var paths: [TVTab: [Media]] = [:]
     /// The options popup shown over the whole app (everything behind it is out of the remote's reach).
     @Published var popup: TVPopup?
@@ -191,18 +208,30 @@ struct ErrorState: View {
 struct PosterLockup: View {
     let media: Media
     var perRow: Int? = 6
+    var landscape = false
+    var rank: Int?
     var body: some View {
         NavigationLink(value: media) {
-            Artwork(url: media.poster.isEmpty ? media.backdrop : media.poster)
-                .aspectRatio(2 / 3, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .hoverEffect(.highlight)
-                .modifier(RowWidth(perRow: perRow))
-            Text(media.title)
-                .font(.caption).lineLimit(1)
-                .modifier(RowWidth(perRow: perRow))
+            VStack(alignment: .leading, spacing: 13) {
+                Artwork(url: landscape ? media.backdrop : media.poster,
+                        fallback: landscape ? media.poster : media.backdrop, fitLandscape: landscape)
+                    .aspectRatio(landscape ? 16.0 / 9 : 2.0 / 3, contentMode: .fit)
+                    .overlay(alignment: .bottomTrailing) {
+                        if let rank {
+                            LinearGradient(colors: [.clear, .black.opacity(0.87)], startPoint: .center, endPoint: .bottom)
+                            Text(String(rank)).font(.system(size: 86, weight: .black, design: .rounded))
+                                .italic().foregroundStyle(.white).shadow(radius: 8)
+                                .padding(.horizontal, 18).padding(.bottom, 5)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                Text(media.title).font(.caption.weight(.medium)).lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }.modifier(RowWidth(perRow: perRow))
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(TVPosterStyle(address: landscape ? media.backdrop : media.poster))
+        .focusEffectDisabled()
     }
 }
 
@@ -214,25 +243,25 @@ struct ContinueLockup: View {
     @EnvironmentObject private var player: PlayerPresenter
     var body: some View {
         Button { player.play(media) } label: {
-            Artwork(url: media.backdrop.isEmpty ? media.poster : media.backdrop)
-                .aspectRatio(16 / 9, contentMode: .fit)
-                .overlay(alignment: .bottom) {
-                    ProgressStrip(fraction: library.fraction(media))
-                        .clipShape(Capsule())
-                        .padding(.horizontal, 18).padding(.bottom, 16)
+            VStack(alignment: .leading, spacing: 12) {
+                Artwork(url: media.backdrop, fallback: media.poster, fitLandscape: true)
+                    .aspectRatio(16 / 9, contentMode: .fit)
+                    .overlay(alignment: .bottom) {
+                        ProgressStrip(fraction: library.fraction(media))
+                            .clipShape(Capsule())
+                            .padding(.horizontal, 18).padding(.bottom, 16)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(media.title).font(.caption).lineLimit(1)
+                    Text(media.episode > 0 ? "الموسم \(media.season) · الحلقة \(media.episode)" : remaining)
+                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .hoverEffect(.highlight)
-                .modifier(RowWidth(perRow: perRow))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(media.title).font(.caption).lineLimit(1)
-                Text(media.episode > 0 ? "الموسم \(media.season) · الحلقة \(media.episode)" : remaining)
-                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .modifier(RowWidth(perRow: perRow))
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }.modifier(RowWidth(perRow: perRow))
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(TVPosterStyle(address: media.backdrop.isEmpty ? media.poster : media.backdrop))
+        .focusEffectDisabled()
         .contextMenu {
             Button("إزالة من تابع المشاهدة", systemImage: "xmark", role: .destructive) { library.remove(media) }
         }
@@ -249,7 +278,7 @@ struct RowWidth: ViewModifier {
     let perRow: Int?
     func body(content: Content) -> some View {
         if let perRow {
-            content.containerRelativeFrame(.horizontal, count: perRow, spacing: 40, alignment: .leading)
+            content.containerRelativeFrame(.horizontal, count: perRow, spacing: 32, alignment: .leading)
         } else {
             content
         }
@@ -262,12 +291,14 @@ struct TVShelf<Content: View>: View {
     @ViewBuilder let content: Content
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(title).font(.title3.weight(.semibold))
+            Text(title).font(.title3.bold()).lineLimit(1).accessibilityAddTraits(.isHeader)
             ScrollView(.horizontal) {
-                LazyHStack(alignment: .top, spacing: 40) { content }
+                LazyHStack(alignment: .top, spacing: 32) { content }
+                    .scrollTargetLayout()
                     .padding(.vertical, 12)
             }
             .scrollClipDisabled()
+            .scrollTargetBehavior(.viewAligned)
             .scrollIndicators(.hidden)
         }
         .focusSection()
@@ -279,30 +310,56 @@ struct ShowcaseBackground: View {
     let url: String
     var fallbackURL = ""
     let belowFold: Bool
+    var preview: TVPreviewSource?
+    var remaining: [String] = []
+    var previewMuted = true
+    var previewEnded: (Bool) -> Void = { _ in }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         ZStack {
             TVTheme.ink
-            TVHeroArtwork(url: url, fallbackURL: fallbackURL)
-                .id(url)
-                .transition(.opacity)
+            GeometryReader { box in
+                ZStack {
+                    TVHeroArtwork(url: url, fallbackURL: fallbackURL, remaining: remaining)
+                    if let preview {
+                        TVMutedPreview(source: preview, muted: previewMuted, onFinished: previewEnded)
+                            .id(preview.id).allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                .frame(width: box.size.width, height: box.size.height)
+                .clipped()
+            }
             // Physical right edge: titles are RTL even when the device's system language is English.
             LinearGradient(stops: [
-                .init(color: .black.opacity(0.82), location: 0),
-                .init(color: .black.opacity(0.48), location: 0.45),
+                .init(color: .black.opacity(0.61), location: 0),
+                .init(color: .black.opacity(0.23), location: 0.45),
                 .init(color: .clear, location: 1)
             ], startPoint: UnitPoint(x: 1, y: 0.5), endPoint: UnitPoint(x: 0.12, y: 0.5))
-            LinearGradient(colors: [.black.opacity(0.94), .black.opacity(0.4), .clear], startPoint: .bottom, endPoint: .center)
-            Rectangle()
-                .fill(.regularMaterial)
-                .mask {
-                    LinearGradient(stops: [
-                        .init(color: .black, location: 0.2),
-                        .init(color: .black.opacity(belowFold ? 1 : 0.45), location: 0.38),
-                        .init(color: .black.opacity(belowFold ? 1 : 0), location: 0.55)
-                    ], startPoint: .bottom, endPoint: .top)
+            .environment(\.layoutDirection, .leftToRight)
+            // Use the Mac blend stops on one strip behind the shelf, never on its cards.
+            GeometryReader { box in
+                ZStack {
+                    Rectangle().fill(.ultraThinMaterial)
+                        .mask(LinearGradient(stops: [
+                            .init(color: .clear, location: 0),
+                            .init(color: .black.opacity(0.16), location: 0.22),
+                            .init(color: .black.opacity(0.85), location: 0.55),
+                            .init(color: .black, location: 0.78)
+                        ], startPoint: .top, endPoint: .bottom))
+                    TVTheme.ink.mask(LinearGradient(stops: [
+                        .init(color: Color.white.opacity(0), location: 0),
+                        .init(color: Color.white.opacity(0.12), location: 0.24),
+                        .init(color: Color.white.opacity(0.54), location: 0.50),
+                        .init(color: Color.white.opacity(0.80), location: 0.72),
+                        .init(color: Color.white, location: 1)
+                    ], startPoint: .top, endPoint: .bottom))
                 }
-            Color.black.opacity(belowFold ? 0.65 : 0)
+                .frame(height: box.size.height * 0.31)
+                .frame(maxHeight: .infinity, alignment: .bottom)
+            }
+            .allowsHitTesting(false)
+            Rectangle().fill(.regularMaterial).opacity(belowFold ? 1 : 0)
+            TVTheme.ink.opacity(belowFold ? 0.57 : 0)
         }
         .ignoresSafeArea()
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: belowFold)
@@ -314,10 +371,24 @@ struct ShowcaseBackground: View {
 struct FactsLine: View {
     let facts: [String]
     var body: some View {
-        Text(facts.joined(separator: "  ·  "))
-            .font(.callout.weight(.medium))
-            .foregroundStyle(.white.opacity(0.85))
-            .lineLimit(1)
+        HStack(spacing: 18) {
+            ForEach(Array(facts.enumerated()), id: \.offset) { index, value in
+                if index > 0 { Circle().fill(.white.opacity(0.45)).frame(width: 5, height: 5) }
+                if value.hasPrefix("IMDb ") {
+                    Text("IMDb").font(.caption2.bold()).foregroundStyle(.black)
+                        .padding(.horizontal, 9).padding(.vertical, 3)
+                        .background(Color(red: 1, green: 0.8, blue: 0.2), in: RoundedRectangle(cornerRadius: 6))
+                    Text(String(value.dropFirst(5))).fontWeight(.heavy).foregroundStyle(.white)
+                } else if value.hasPrefix("★") {
+                    Image(systemName: "star.fill").font(.caption2).foregroundStyle(.yellow)
+                    Text(String(value.dropFirst(2))).fontWeight(.heavy).foregroundStyle(.white)
+                } else { Text(value) }
+            }
+        }
+        .font(.callout.weight(.bold))
+        .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
+        .foregroundStyle(.white.opacity(0.92))
+        .lineLimit(1).minimumScaleFactor(0.72)
     }
 }
 
@@ -431,5 +502,45 @@ struct TVCircleButtonStyle: ButtonStyle {
             .overlay { Circle().strokeBorder(.white.opacity(focused ? 1 : 0.35), lineWidth: 2) }
             .scaleEffect(configuration.isPressed ? 0.96 : (focused && !reduceMotion ? 1.08 : 1))
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: focused)
+    }
+}
+
+/// Twice the Mac control metrics, with room for the native living-room focus lift.
+struct TVGlassAction: ButtonStyle {
+    var prominent = false
+    var icon = false
+    var highlighted = false
+    @Environment(\.isFocused) private var focused
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        let active = focused || highlighted
+        let tint = prominent ? Color.white.opacity(0.86) : Color.black.opacity(0.28)
+        configuration.label
+            .font(.system(size: icon ? 32 : 28, weight: icon ? .medium : .semibold))
+            .lineLimit(1).fixedSize()
+            .padding(.horizontal, icon ? 0 : 30)
+            .frame(width: icon ? 72 : nil, height: 72)
+            .foregroundStyle(prominent ? Color.black : .white)
+            .contentShape(Capsule())
+            .modifier(TVActionMaterial(tint: tint, prominent: prominent))
+            .overlay(Capsule().strokeBorder(.white.opacity(active ? 1 : 0.16), lineWidth: active ? 4 : 1))
+            .shadow(color: .black.opacity(active ? 0.42 : 0.18), radius: active ? 13 : 5, y: 4)
+            .scaleEffect(reduceMotion ? 1 : (configuration.isPressed ? 0.97 : active ? 1.06 : 1))
+            .opacity(configuration.isPressed ? 0.72 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: active)
+    }
+}
+
+private struct TVActionMaterial: ViewModifier {
+    let tint: Color
+    let prominent: Bool
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(tvOS 26, *) {
+            content.glassEffect(.regular.tint(tint).interactive(), in: Capsule())
+                .environment(\.colorScheme, prominent ? .light : .dark)
+        } else {
+            content.background(tint, in: Capsule()).background(.regularMaterial, in: Capsule())
+        }
     }
 }

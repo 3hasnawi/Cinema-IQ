@@ -61,6 +61,9 @@ final class TVMovieExitTests: XCTestCase {
         let play = app.buttons["tv.detail.play"]
         XCTAssertTrue(play.waitForExistence(timeout: 20)); expectFocus(play)
         for _ in 0..<3 {
+            // Wait for the dismissal animation to release the remote before reopening.
+            Thread.sleep(forTimeInterval: 0.6)
+            expectFocus(play)
             remote.press(.select)
             // Back must target an actually presented loading/player screen. Before it
             // exists, Menu legitimately pops the detail page instead of cancelling playback.

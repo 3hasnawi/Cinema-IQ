@@ -260,7 +260,7 @@ final class TVIPTVFlowTests: XCTestCase {
         try assertReferenceVideoVisible("compatibility-movie-playing")
         remote.press(.playPause)
         waitFor { (surface.value as? String) == "متوقف مؤقتًا" }
-        XCTAssertTrue(app.staticTexts["tv.player.pausedTitle"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.descendants(matching: .any)["tv.player.pausedTitle"].waitForExistence(timeout: 15))
         shot("compatibility-movie-paused")
         remote.press(.playPause); waitFor { (surface.value as? String) == "تشغيل" }
         remote.press(.menu)

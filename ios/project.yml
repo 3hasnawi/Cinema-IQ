@@ -13,6 +13,7 @@ packages:
 settings:
   base:
     SWIFT_VERSION: "5.0"
+    CINEMA_SHELF_SCHEME: cinemaiq
     DEVELOPMENT_TEAM: ""
     MARKETING_VERSION: "0.2.0"
     CURRENT_PROJECT_VERSION: "2"
@@ -112,6 +113,14 @@ targets:
     deploymentTarget: "18.0"
     sources:
       - path: CinemaIQTV
+      - path: ../macOS/Sources/CinemaMac/Discovery.swift
+      - path: ../macOS/Sources/CinemaMac/Signature.swift
+      - path: ../app/src/main/res/drawable-nodpi/tv_signature_credit.png
+        buildPhase: resources
+      - path: ../app/src/main/res/drawable-nodpi/tv_signature_wordmark.png
+        buildPhase: resources
+      - path: ../app/src/main/res/raw/tv_signature_chime.m4a
+        buildPhase: resources
       - path: SharedIPTV
       - path: SharedTopShelf
       - path: Generated/TopShelfConfiguration.swift
@@ -126,6 +135,7 @@ targets:
       - path: CinemaIQ/Resources/VLCKit-LGPL-2.1.txt
         buildPhase: resources
     dependencies:
+      - package: YouTubeKit
       - target: CinemaIQTopShelf
         embed: true
       - package: CinemaCore
@@ -153,7 +163,8 @@ targets:
         CFBundleURLTypes:
           - CFBundleTypeRole: Viewer
             CFBundleURLName: com.cinemaplus.rebuilt.tv.top-shelf
-            CFBundleURLSchemes: [cinemaiq]
+            CFBundleURLSchemes: ["$(CINEMA_SHELF_SCHEME)"]
+        CinemaShelfScheme: "$(CINEMA_SHELF_SCHEME)"
         OMDbAPIKey: "$(OMDB_API_KEY)"
         YouTubeAPIKey: "$(YOUTUBE_API_KEY)"
         NSLocalNetworkUsageDescription: للاتصال بمصادر IPTV داخل شبكتك.

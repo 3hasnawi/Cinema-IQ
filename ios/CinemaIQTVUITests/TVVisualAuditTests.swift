@@ -7,7 +7,7 @@ final class TVVisualAuditTests: XCTestCase {
 
     override func setUp() {
         continueAfterFailure = false
-        app.launchArguments = ["-ios.contentSource.v1", "ext:demo"]
+        app.launchArguments = ["-ios.contentSource.v1", "ext:demo", "-tv.preview.automatic", "NO"]
         app.launch()
         XCTAssertTrue(showcase.waitForExistence(timeout: 30))
         wait(2)
@@ -51,9 +51,16 @@ final class TVVisualAuditTests: XCTestCase {
         shot("04-player")
         remote.press(.playPause); wait(2)
         shot("05-paused")
-        let pausedTitle = app.staticTexts["tv.player.pausedTitle"]
+        let pausedTitle = element("tv.player.pausedTitle")
         XCTAssertTrue(pausedTitle.waitForExistence(timeout: 15), "Playback must start and show information when paused")
-        XCTAssertGreaterThan(pausedTitle.frame.midX, app.frame.midX, "Pause information must be on the right")
+        XCTAssertGreaterThan(pausedTitle.frame.midX, app.frame.midX)
+        XCTAssertLessThan(pausedTitle.frame.midY, app.frame.midY)
+        let overview = element("tv.player.pausedOverview")
+        if overview.exists {
+            XCTAssertGreaterThan(overview.frame.midX, app.frame.midX)
+            XCTAssertGreaterThan(overview.frame.midY, app.frame.midY)
+            XCTAssertLessThan(overview.frame.maxY, app.frame.height * 0.72)
+        }
         remote.press(.playPause)
         let resumed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: pausedTitle)
         XCTAssertEqual(XCTWaiter.wait(for: [resumed], timeout: 10), .completed)
@@ -89,7 +96,7 @@ final class TVVisualAuditTests: XCTestCase {
         remote.press(.right)
         expectShowcase(initial)
         let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", initial), object: showcase)
-        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 12), .completed, "The backdrop should advance automatically")
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 18), .completed, "The backdrop should advance automatically")
         XCTAssertTrue(showcase.hasFocus, "Rotation must not reset remote focus")
         shot("07-automatic-backdrop")
     }

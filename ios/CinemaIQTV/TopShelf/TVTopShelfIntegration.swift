@@ -49,7 +49,8 @@ struct TVTopShelfIntegration: ViewModifier {
             } message: { Text(bridge.problem ?? "") }
 #if DEBUG
             .overlay(alignment: .topLeading) {
-                if ProcessInfo.processInfo.arguments.contains("--cinema-top-shelf-testing") ||
+                if ProcessInfo.processInfo.arguments.contains("--cinema-top-shelf-readback") ||
+                    ProcessInfo.processInfo.arguments.contains("--cinema-top-shelf-testing") ||
                     ProcessInfo.processInfo.arguments.contains("--cinema-top-shelf-link-testing") {
                     Text(ProcessInfo.processInfo.arguments.contains("--cinema-top-shelf-link-testing") ?
                          appDelegate.audit + ":" + bridge.audit : bridge.audit).font(.caption).padding(8).background(.black.opacity(0.8))

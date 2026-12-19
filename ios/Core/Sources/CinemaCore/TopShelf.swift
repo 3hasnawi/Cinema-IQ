@@ -70,19 +70,21 @@ public struct TopShelfSnapshot: Codable, Equatable, Sendable {
 
 /// A bounded local identifier, never a stream URL, is the only content accepted by the app's URL handler.
 public struct TopShelfRoute: Equatable, Sendable {
+    // A side-by-side test installation must route back to its own host.
+    private static let scheme = (Bundle.main.object(forInfoDictionaryKey: "CinemaShelfScheme") as? String) ?? "cinemaiq"
     public enum Action: String, Codable, Sendable { case display, play }
     public let mediaID: String
     public let action: Action
     public init(mediaID: String, action: Action) { self.mediaID = mediaID; self.action = action }
     public var url: URL? {
         guard Self.validID(mediaID) else { return nil }
-        var c = URLComponents(); c.scheme = "cinemaiq"; c.host = "top-shelf"
+        var c = URLComponents(); c.scheme = Self.scheme; c.host = "top-shelf"
         c.queryItems = [URLQueryItem(name: "media", value: mediaID), URLQueryItem(name: "action", value: action.rawValue)]
         return c.url
     }
     public init?(url: URL) {
         guard url.absoluteString.count <= 4096, let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              c.scheme?.lowercased() == "cinemaiq", c.host == "top-shelf",
+              c.scheme?.lowercased() == Self.scheme.lowercased(), c.host == "top-shelf",
               c.path.isEmpty, c.port == nil, c.user == nil, c.password == nil, c.fragment == nil,
               let q = c.queryItems, q.count == 2, Set(q.map(\.name)) == ["media", "action"],
               let id = q.first(where: { $0.name == "media" })?.value, Self.validID(id),

@@ -3,6 +3,11 @@ import CinemaCore
 
 /// Native tvOS controls in a category/detail layout; all existing account and provider flows stay available.
 struct TVSettingsView: View {
+    @AppStorage("tv.player.expanded") private var expandedPlayer = false
+    @AppStorage("tvos.playback.autoplayNext.v1") private var autoplayNext = true
+    @AppStorage(PlaybackEnginePreference.tvMovies.rawValue) private var movieEngine = PlaybackEnginePreference.tvMovies.defaultMode.rawValue
+    @AppStorage("tv.preview.automatic") private var autoPreview = true
+    @AppStorage("tv.preview.muted") private var mutePreview = true
     @EnvironmentObject private var providers: ProviderStore
     @EnvironmentObject private var router: TVRouter
     @Environment(\.resetFocus) private var resetFocus
@@ -13,6 +18,7 @@ struct TVSettingsView: View {
     @AppStorage(SubtitlePreference.backgroundKey) private var subtitleBackground = 0.5
     @AppStorage(TVPlaybackPreference.qualityKey) private var preferredQuality = VideoQuality.automatic.rawValue
     @State private var selected = SettingsSection.source
+    @State private var editingPlayback = false
     @State private var lastRow: SettingsRow?
     @State private var focusTask: Task<Void, Never>?
     @FocusState private var category: SettingsSection?
@@ -58,7 +64,7 @@ struct TVSettingsView: View {
             }
         }
     }
-    private enum SettingsRow: String { case source, quality, language, size, background }
+    private enum SettingsRow: String { case source, quality, engine, language, size, background }
     private var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "" }
     private var sources: [ContentSource] { ContentSource.builtIn + ([ExternalProvider.demo] + providers.providers).map { .external($0.id) } }
     private var quality: VideoQuality { VideoQuality(rawValue: preferredQuality) ?? .automatic }
@@ -76,12 +82,18 @@ struct TVSettingsView: View {
             }
             HStack(alignment: .top, spacing: 64) {
                 categories.frame(width: 340)
+                    .disabled(editingPlayback)
                 VStack(alignment: .leading, spacing: 16) {
                     Text(selected.title).font(.title2.weight(.semibold))
                     Text(selected.summary).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     List { settingsRows }
                         .id(selected)
                         .focusScope(contentScope)
+                        .focusSection()
+                        .onExitCommand(perform: editingPlayback && router.popup == nil ? leavePlayback : nil)
+                        .onMoveCommand { direction in
+                            if direction == .right && editingPlayback && router.popup == nil { leavePlayback() }
+                        }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
@@ -90,7 +102,7 @@ struct TVSettingsView: View {
         .background(TVTheme.ink.ignoresSafeArea())
         .defaultFocus($category, selected)
         .onChange(of: category) { _, value in
-            if let value { selected = value }
+            if let value, !editingPlayback { selected = value }
         }
         .onChange(of: router.popup == nil) { _, closed in
             guard closed, let lastRow else { return }
@@ -101,7 +113,7 @@ struct TVSettingsView: View {
                 row = lastRow
             }
         }
-        .onDisappear { focusTask?.cancel(); focusTask = nil }
+        .onDisappear { focusTask?.cancel(); focusTask = nil; editingPlayback = false }
     }
 
     private var categories: some View {
@@ -142,6 +154,16 @@ struct TVSettingsView: View {
             } header: { Text("جودة الفيديو") } footer: {
                 Text("يفضل التطبيق الجودة المختارة ويستخدم المتاح من المصدر عند غيابها. «تلقائي» يكيّف الجودة مع الاتصال عندما يدعم المصدر البث المتكيف؛ بعض المصادر توفر روابط بجودات ثابتة فقط.")
             }
+            Section("المشغّل") {
+                optionRow(.engine, "محرك التشغيل", value: (IPTVPlaybackMode(rawValue: movieEngine) ?? PlaybackEnginePreference.tvMovies.defaultMode).title,
+                          options: IPTVPlaybackMode.allCases.map { ($0.rawValue, $0.title) }, selected: movieEngine) { movieEngine = $0 }
+                Toggle("قوائم Cinema iQ الإضافية", isOn: $expandedPlayer)
+                Toggle("تشغيل الحلقة التالية تلقائيًا", isOn: $autoplayNext)
+            }
+            Section("التريلر") {
+                Toggle("تشغيل تلقائي في الرئيسية والتفاصيل", isOn: $autoPreview)
+                Toggle("كتم صوت المعاينة التلقائية", isOn: $mutePreview)
+            }
         case .subtitles:
             Section("خيارات الترجمة") {
                 optionRow(.language, "الترجمة المفضلة", value: title(SubtitlePreference.languages, subtitleLanguage),
@@ -177,7 +199,19 @@ struct TVSettingsView: View {
         }
     }
 
+    private func leavePlayback() {
+        focusTask?.cancel()
+        editingPlayback = false
+        lastRow = nil
+        focusTask = Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled, !editingPlayback else { return }
+            category = .playback
+        }
+    }
+
     private func enter(_ section: SettingsSection) {
+        editingPlayback = section == .playback
         selected = section
         focusTask?.cancel()
         focusTask = Task { @MainActor in
@@ -185,7 +219,7 @@ struct TVSettingsView: View {
             guard !Task.isCancelled, selected == section else { return }
             switch section {
             case .source: row = .source
-            case .playback: row = .quality
+            case .playback: row = .quality; return
             case .subtitles: row = .language
             case .account: break
             case .about: return

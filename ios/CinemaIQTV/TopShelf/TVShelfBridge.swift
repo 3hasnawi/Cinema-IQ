@@ -29,7 +29,7 @@ import CinemaCore
     }
     func publish() {
         guard let library else { return }
-        if scope != library.topShelfScope { scope = library.topShelfScope; context = UUID(); artwork = [:] }
+        if scope != library.topShelfScope { scope = library.topShelfScope; context = UUID(); artwork = [:]; refreshAt = .distantPast }
         let recent = library.recent.filter { (try? ContentSource.owner(of: $0.id)) == source }
         let entries = recent.compactMap { media -> TopShelfEntry? in
             if library.progress[media.id]?.completed == true { return nil }
@@ -42,6 +42,13 @@ import CinemaCore
         Task {
             if await writer.write(snapshot, sequence: current), sequence == current {
                 TVTopShelfContentProvider.topShelfContentDidChange()
+#if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("--cinema-top-shelf-readback") {
+                    guard let stored = TVShelfStorage.sharedSnapshot(), stored.context == snapshot.context,
+                          TVShelfRenderer.content(stored) != nil else { audit = "empty"; return }
+                    audit = "ready-\(stored.continuing.count)-\(stored.featured.count)"
+                }
+#endif
             }
         }
     }
@@ -50,7 +57,7 @@ import CinemaCore
         return TopShelfEntry(media: media, seconds: progress, duration: 1, landscapeURL: backdrop)
     }
     func refresh(_ selected: ContentSource) async {
-        guard TVShelfStorage.sharedURL != nil else { return }
+        guard TVShelfStorage.enabled else { return }
         if source != selected { source = selected; featured = []; artwork = [:]; refreshAt = .distantPast; publish() }
         guard Date().timeIntervalSince(refreshAt) > 900 else { return }
         let requestedScope = scope, requestedContext = context
@@ -133,12 +140,12 @@ import CinemaCore
         featured = FeaturedMovies.select(from: shelves); publish()
         // Observe the actual asynchronous production writer, rather than assuming a hosted runner
         // schedules it within a fixed 400 ms. Never manufacture a passing snapshot in the test path.
-        guard let sharedURL = TVShelfStorage.sharedURL else { audit = "group-unavailable"; return }
+        guard TVShelfStorage.enabled else { audit = "group-unavailable"; return }
         let deadline = Date().addingTimeInterval(5)
-        var snapshot = TVShelfStorage.read(sharedURL)
+        var snapshot = TVShelfStorage.sharedSnapshot()
         while snapshot?.continuing.first?.mediaID != media.id, Date() < deadline, !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(100))
-            snapshot = TVShelfStorage.read(sharedURL)
+            snapshot = TVShelfStorage.sharedSnapshot()
         }
         guard let snapshot else { audit = "snapshot-unavailable"; return }
         guard snapshot.continuing.first?.mediaID == media.id else { audit = "recent-entry-missing"; return }

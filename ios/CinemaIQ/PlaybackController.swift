@@ -8,7 +8,12 @@ struct PlaybackSelection: Identifiable {
     let queue: [Media]
     /// The series an episode belongs to, when the page that started it knows it (for skip timings).
     var series: Media? = nil
+#if os(tvOS)
+    // Reopening the same title during cover dismissal needs fresh player state.
+    let id = UUID().uuidString
+#else
     var id: String { media.id }
+#endif
 }
 
 /// Opens the full-screen player from any tab.
