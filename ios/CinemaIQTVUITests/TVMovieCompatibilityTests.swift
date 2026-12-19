@@ -26,7 +26,7 @@ final class TVMovieCompatibilityTests: XCTestCase {
         waitFor { (surface.value as? String) == "تشغيل" }
         remote.press(.playPause)
         waitFor { (surface.value as? String) == "متوقف مؤقتًا" }
-        XCTAssertTrue(app.staticTexts["tv.player.pausedTitle"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.descendants(matching: .any)["tv.player.pausedTitle"].waitForExistence(timeout: 15))
         let timeline = element("tv.movie.compatibility.timeline")
         let quality = element("tv.movie.compatibility.quality")
         XCTAssertTrue(timeline.exists && quality.exists)

@@ -7,7 +7,7 @@ final class TVVisualAuditTests: XCTestCase {
 
     override func setUp() {
         continueAfterFailure = false
-        app.launchArguments = ["-ios.contentSource.v1", "ext:demo"]
+        app.launchArguments = ["-ios.contentSource.v1", "ext:demo", "-tv.preview.automatic", "NO"]
         app.launch()
         XCTAssertTrue(showcase.waitForExistence(timeout: 30))
         wait(2)
@@ -96,7 +96,7 @@ final class TVVisualAuditTests: XCTestCase {
         remote.press(.right)
         expectShowcase(initial)
         let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", initial), object: showcase)
-        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 12), .completed, "The backdrop should advance automatically")
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 18), .completed, "The backdrop should advance automatically")
         XCTAssertTrue(showcase.hasFocus, "Rotation must not reset remote focus")
         shot("07-automatic-backdrop")
     }

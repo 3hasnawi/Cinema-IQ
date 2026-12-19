@@ -18,6 +18,7 @@ struct TVHomeView: View {
     @State private var loadedSource: String?
     @State private var loadID = UUID()
     @State private var belowFold = false
+    @FocusState private var shelfFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var router: TVRouter
     @FocusState private var featuredFocus: Bool
@@ -112,8 +113,7 @@ struct TVHomeView: View {
                                            manualRevision += 1
                                            changeFeatured(by: step)
                                        })
-                            .prefersDefaultFocus(true, in: showcaseScope)
-                            .defaultFocus($featuredFocus, true, priority: .userInitiated)
+                            .prefersDefaultFocus(openSidebar != nil, in: showcaseScope)
                             .frame(height: showcase, alignment: .bottomLeading)
                             .onScrollVisibilityChange(threshold: 0.72) { visible in
                                 if reduceMotion { belowFold = !visible }
@@ -130,13 +130,14 @@ struct TVHomeView: View {
                             TVLiveNow()
                         }
                         .frame(maxWidth: .infinity, minHeight: proxy.size.height - 56, alignment: .topLeading)
+                        .focused($shelfFocused)
                     }
                     .padding(.bottom, 60)
                 }
                 .scrollClipDisabled()
                 .scrollIndicators(.hidden)
                 .scrollPosition($scrollPosition)
-                .onExitCommand(perform: belowFold ? {
+                .onExitCommand(perform: (shelfFocused || belowFold || !featuredFocus) && (router.paths[.home] ?? []).isEmpty ? {
                     // Menu first restores the featured area; the next Menu belongs to the native sidebar.
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
                         scrollPosition.scrollTo(edge: .top)
@@ -152,7 +153,6 @@ struct TVHomeView: View {
                     .onExitCommand { category = nil }
             }.environment(\.layoutDirection, .rightToLeft)
         }
-        .defaultFocus($featuredFocus, true, priority: .userInitiated)
         .onChange(of: featuredFocus) { _, focused in
             guard focused else { return }
             if hero != nil && !launching { initialFocusAssigned = true }
@@ -161,7 +161,7 @@ struct TVHomeView: View {
             }
         }
         .task(id: launching ? nil : featured.first?.id) {
-            guard !launching, !initialFocusAssigned, let first = featured.first else { return }
+            guard openSidebar != nil, !launching, !initialFocusAssigned, let first = featured.first else { return }
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
             guard !Task.isCancelled, router.tab == .home, featured.first?.id == first.id else { return }
             featuredFocus = true

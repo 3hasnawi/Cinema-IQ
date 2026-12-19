@@ -26,7 +26,7 @@ final class TVPlayerMenuTests: XCTestCase {
         remote.press(.select)
         Thread.sleep(forTimeInterval: 5)
         remote.press(.playPause)
-        XCTAssertTrue(app.staticTexts["tv.player.pausedTitle"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.descendants(matching: .any)["tv.player.pausedTitle"].waitForExistence(timeout: 15))
         shot("paused-without-app-shadow")
     }
 

@@ -23,7 +23,8 @@ final class TVArtworkFocusTests: XCTestCase {
             capture = XCUIScreen.main.screenshot()
             let image = try XCTUnwrap(capture.image.cgImage)
             pink = try coloredFraction(image, y: 0.045, pink: true)
-            green = try coloredFraction(image, y: 0.94, pink: false)
+            // Sample the lower marker above the overlapping shelf cards.
+            green = try coloredFraction(image, y: 0.815, pink: false)
             if pink > 0.75 && green > 0.65 { break }
             Thread.sleep(forTimeInterval: 0.25)
         } while Date() < deadline

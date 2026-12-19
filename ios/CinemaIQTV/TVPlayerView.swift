@@ -656,7 +656,8 @@ struct SystemPlayer: UIViewControllerRepresentable {
         controller.transportBarIncludesTitleView = !expanded
         context.coordinator.playPause = playPause
         context.coordinator.trace = trace
-        if expanded { context.coordinator.remote.install(on: controller.view) }
+        // Preserve a queued seek when the first hardware Play press resumes a paused item.
+        if expanded || player.rate == 0 { context.coordinator.remote.install(on: controller.view) }
         let report = trace
         Task { @MainActor in report("avkit-bind") }
         return controller

@@ -42,7 +42,7 @@ struct TVHeroArtwork: View {
     private static let portraitFixture = UIGraphicsImageRenderer(size: CGSize(width: 600, height: 900)).image { context in
         UIColor(white: 0.12, alpha: 1).setFill(); context.fill(CGRect(x: 0, y: 0, width: 600, height: 900))
         UIColor.systemPink.setFill(); context.fill(CGRect(x: 0, y: 0, width: 600, height: 90))
-        UIColor.systemGreen.setFill(); context.fill(CGRect(x: 0, y: 810, width: 600, height: 90))
+        UIColor.systemGreen.setFill(); context.fill(CGRect(x: 0, y: 720, width: 600, height: 180))
         UIColor.systemYellow.setFill(); context.cgContext.fillEllipse(in: CGRect(x: 180, y: 120, width: 240, height: 240))
     }
 #endif
