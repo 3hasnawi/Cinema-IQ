@@ -22,7 +22,7 @@ internal data class IptvState(
     val unlockedCategories: Set<String> get() = categoryAccess.unlockedCategories
 }
 
-internal class IptvTvViewModel(app: Application) : AndroidViewModel(app) {
+internal class IptvTvViewModel @JvmOverloads constructor(app: Application, deferLoad: Boolean = false) : AndroidViewModel(app) {
     private val vault = IptvSourceStore(app)
     private val prefs = app.getSharedPreferences("tv_iptv_v1", 0)
     private val client = IptvClient()
@@ -46,10 +46,29 @@ internal class IptvTvViewModel(app: Application) : AndroidViewModel(app) {
             if (policy.locked.isNotEmpty() && !pinConfigured) throw IptvException(IptvException.Reason.Storage)
             mutable.value = mutable.value.copy(sources = sources, selectedId = selected, collection = collection,
                 storageLoading = false, storageReady = true, categoryPolicy = policy, pinConfigured = pinConfigured)
-            reload()
+            if (!deferLoad) reload()
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { mutable.value = mutable.value.copy(storageLoading = false, message = iptvMessage(e)) }
     } }
+    fun prefersExternal() = prefs.getBoolean("tv.externalPreferred", false)
+    private fun lastTvSource(): String? = prefs.getString("tv.lastSource", null)
+
+    fun resumeChannel(source: String) = prefs.getString("tv.channel.$source", null)
+
+    fun resumeSection(channel: IptvChannel): IptvChannelSection {
+        if (resumeChannel(channel.sourceId) != channel.id) return IptvChannelSection.All
+        return TvGuideResume.section(channel, prefs.getString("tv.section.${channel.sourceId}", null),
+            mutable.value.collection.favorites)
+    }
+
+    fun rememberTvPosition(channel: IptvChannel, section: IptvChannelSection) {
+        if (!canPlay(channel)) return
+        val source = channel.sourceId
+        prefs.edit().putString("tv.lastSource", source).putBoolean("tv.externalPreferred", source != Satellite.ID)
+            .putString("tv.channel.$source", channel.id)
+            .putString("tv.section.$source", TvGuideResume.key(channel, section)).apply()
+    }
+
     fun noteWatched(channel: IptvChannel) {
         if (!canPlay(channel)) return
         if (mutable.value.collection.recent.firstOrNull() == channel.id) return
@@ -74,8 +93,55 @@ internal class IptvTvViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun query(value: String) { mutable.value = mutable.value.copy(query = value.take(200)); applyFilter(false) }
     fun group(value: String?) { mutable.value = mutable.value.copy(group = value); applyFilter(true) }
+    private val logos by lazy { runCatching { TvLogoIndex.load(getApplication()) }.getOrElse { TvLogoIndex(emptySequence()) } }
+
+    private suspend fun ordered(channels: List<IptvChannel>): List<IptvChannel> {
+        if (!getApplication<Application>().packageManager.hasSystemFeature("android.software.leanback")) return channels
+        return withContext(Dispatchers.Default) {
+            TvChannelOrder.sorted(channels.map { channel ->
+                val match = logos.find(IptvChannelDisplayName.of(channel), channel.tvgId)
+                if (match == null) channel else channel.copy(fallbackLogo = match.url)
+            })
+        }
+    }
+
+    fun enterSource(local: Boolean) {
+        request?.cancel()
+        filter?.cancel()
+        clearUnlocks()
+        val state = mutable.value
+        val selected = if (local) Satellite.ID else prefs.getString("selected", null)
+            ?.takeIf { id -> state.sources.any { it.id == id } } ?: state.sources.firstOrNull()?.id
+        mutable.value = state.copy(selectedId = selected, rawChannels = emptyList(), channels = emptyList(),
+            visible = emptyList(), epgUrl = null, query = "", group = null, busy = local, message = null,
+            refreshing = false, filtering = false)
+        if (!local) reload()
+    }
+
+    private fun loadStations() {
+        request = viewModelScope.launch {
+            val empty = mutable.value.rawChannels.isEmpty()
+            mutable.value = mutable.value.copy(busy = empty, refreshing = !empty, message = null)
+            try {
+                val stations = withContext(Dispatchers.IO) { Satellite.channels(getApplication(), logos) }
+                ensureActive()
+                mutable.value = mutable.value.copy(rawChannels = stations, busy = false, refreshing = false,
+                    message = if (stations.isEmpty()) "لا توجد قنوات دش. ابحث عن القنوات من إعدادات التلفزيون ثم ارجع هنا." else null)
+                applyFilter(empty)
+            } catch (e: CancellationException) { throw e }
+            catch (e: SecurityException) {
+                mutable.value = mutable.value.copy(rawChannels = emptyList(), busy = false, refreshing = false,
+                    message = "تحقق من إذن قراءة قنوات التلفزيون.")
+                applyFilter(false)
+            } catch (_: Exception) {
+                mutable.value = mutable.value.copy(busy = false, refreshing = false, message = "تعذّرت قراءة قنوات الدش.")
+            }
+        }
+    }
+
     fun reload(force: Boolean = false) {
         request?.cancel(); filter?.cancel()
+        if (mutable.value.selectedId == Satellite.ID) return loadStations()
         val source = mutable.value.selected ?: run { mutable.value = mutable.value.copy(rawChannels = emptyList(), channels = emptyList(), visible = emptyList(), busy = false, refreshing = false, filtering = false); return }
         request = viewModelScope.launch {
             val haveChannels = mutable.value.rawChannels.isNotEmpty()
@@ -84,8 +150,9 @@ internal class IptvTvViewModel(app: Application) : AndroidViewModel(app) {
                 catalogs.load(source, force).collect { update ->
                     ensureActive()
                     if (mutable.value.selected != source) return@collect
+                    val ordered = ordered(update.catalog.channels)
                     val first = mutable.value.rawChannels.isEmpty()
-                    mutable.value = mutable.value.copy(rawChannels = update.catalog.channels, epgUrl = update.catalog.epgUrl, busy = false, refreshing = update.refreshing)
+                    mutable.value = mutable.value.copy(rawChannels = ordered, epgUrl = update.catalog.epgUrl, busy = false, refreshing = update.refreshing)
                     applyFilter(first)
                 }
             } catch (e: CancellationException) { throw e }
@@ -101,6 +168,7 @@ internal class IptvTvViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val valid = source.validated()
                 val catalog = client.load(valid)
+                val ordered = ordered(catalog.channels)
                 ensureActive()
                 val next = mutable.value.sources.filterNot { it.id == valid.id } + valid
                 // Once an atomic local commit starts, finish it and update memory together.
@@ -108,7 +176,7 @@ internal class IptvTvViewModel(app: Application) : AndroidViewModel(app) {
                     withContext(Dispatchers.IO) { vault.write(next) }
                     authorizationEpoch++
                     prefs.edit().putString("selected", valid.id).apply(); catalogs.remember(valid, catalog)
-                    mutable.value = mutable.value.copy(sources = next, selectedId = valid.id, rawChannels = catalog.channels, epgUrl = catalog.epgUrl,
+                    mutable.value = mutable.value.copy(sources = next, selectedId = valid.id, rawChannels = ordered, epgUrl = catalog.epgUrl,
                         query = "", group = null, busy = false, refreshing = false, categoryAccess = IptvCategoryAccess())
                     applyFilter(true)
                 }
@@ -132,8 +200,12 @@ internal class IptvTvViewModel(app: Application) : AndroidViewModel(app) {
                     withContext(Dispatchers.IO) { vault.write(next) }
                     authorizationEpoch++
                     catalogs.forget(source.id)
-                    val selected = mutable.value.selectedId?.takeIf { id -> next.any { it.id == id } } ?: next.firstOrNull()?.id
-                    prefs.edit().putString("selected", selected).apply()
+                    val keepTuner = mutable.value.selectedId == Satellite.ID
+                    val external = prefs.getString("selected", null)?.takeIf { id -> next.any { it.id == id } } ?: next.firstOrNull()?.id
+                    val selected = if (keepTuner) Satellite.ID else external
+                    prefs.edit().putString("selected", external)
+                        .remove("tv.channel.${source.id}").remove("tv.section.${source.id}")
+                        .apply { if (lastTvSource() == source.id) remove("tv.lastSource").remove("tv.externalPreferred") }.apply()
                     mutable.value = mutable.value.copy(sources = next, selectedId = selected, busy = false, refreshing = false,
                         rawChannels = if (source.id == mutable.value.selectedId) emptyList() else mutable.value.rawChannels,
                         channels = if (source.id == mutable.value.selectedId) emptyList() else mutable.value.channels,
@@ -160,14 +232,17 @@ internal class IptvTvViewModel(app: Application) : AndroidViewModel(app) {
         ensureCurrentSource()
         catalogs.remember(source, result)
         ensureCurrentSource()
+        val ordered = ordered(result.channels)
+        ensureCurrentSource()
         if (mutable.value.selectedId == source.id) {
-            mutable.value = mutable.value.copy(rawChannels = result.channels, epgUrl = result.epgUrl)
+            mutable.value = mutable.value.copy(rawChannels = ordered, epgUrl = result.epgUrl)
             applyFilter(false)
         }
         return result.channels.firstOrNull { it.id == channel.id && canPlay(it) } ?: throw IptvException(IptvException.Reason.NoChannels)
     }
     suspend fun programmes(channel: IptvChannel): IptvNowNext {
         if (!canPlay(channel)) return IptvNowNext()
+        channel.tuner?.let { return Satellite.programmes(getApplication(), it) }
         val source = mutable.value.sources.firstOrNull { it.id == channel.sourceId } ?: return IptvNowNext()
         return client.programmes(source, channel, mutable.value.epgUrl.takeIf { source.id == mutable.value.selectedId })
     }

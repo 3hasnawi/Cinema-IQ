@@ -26,7 +26,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.geometry.Rect
@@ -40,7 +39,7 @@ import androidx.media3.common.C
 import androidx.tv.material3.Button
 import androidx.tv.material3.ButtonDefaults
 import coil.ImageLoader
-import coil.compose.AsyncImage
+import com.cinemaplus.rebuilt.data.iptv.BroadcastQuality
 import com.cinemaplus.rebuilt.data.iptv.IptvChannel
 import com.cinemaplus.rebuilt.data.iptv.IptvChannelDisplayName
 import com.cinemaplus.rebuilt.data.iptv.IptvNowNext
@@ -55,7 +54,7 @@ private val LocalHudInteractive = staticCompositionLocalOf { true }
     videoHeight: Int, audioLanguage: String?, isFavorite: Boolean, logos: ImageLoader,
     channelsModifier: Modifier, focusChanged: (Boolean) -> Unit, channels: () -> Unit,
     favorite: () -> Unit,
-    channelStep: (Int) -> Unit, tracks: (Int, FocusRequester, Rect) -> Unit, interactive: Boolean = true
+    channelStep: (Int) -> Unit, tracks: (Int, FocusRequester, Rect) -> Unit, interactive: Boolean = true, tuner: Boolean = false
 ) {
     val displayName = remember(channel.name, channel.group) { IptvChannelDisplayName.of(channel) }
     var qualityBounds by remember { mutableStateOf(Rect.Zero) }
@@ -74,7 +73,7 @@ private val LocalHudInteractive = staticCompositionLocalOf { true }
             if (!interactive) return@onPreviewKeyEvent false
             val key = event.nativeKeyEvent
             if (key.keyCode == KeyEvent.KEYCODE_DPAD_UP || key.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
-                if (key.action == KeyEvent.ACTION_DOWN) channelStep(if (key.keyCode == KeyEvent.KEYCODE_DPAD_UP) -1 else 1)
+                if (key.action == KeyEvent.ACTION_DOWN) channelStep(if (key.keyCode == KeyEvent.KEYCODE_DPAD_UP) 1 else -1)
                 true
             } else false
         }) {
@@ -87,7 +86,15 @@ private val LocalHudInteractive = staticCompositionLocalOf { true }
                 Spacer(Modifier.width(104.dp))
                 Column(Modifier.weight(.9f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Label(displayName, 20, bold = true, modifier = Modifier.testTag("iptv.tv.hud.channel"), lines = 1)
-                    Label((if (number > 0) "$number  ·  " else "") + status, 12, Brand.TextSecondary, lines = 1)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val quality = remember(videoHeight, channel, programmes.current) {
+                            BroadcastQuality.badge(videoHeight, channel.tuner?.format, programmes.current?.videoHeight ?: 0, channel.name)
+                        }
+                        Label(quality, 12, IptvTvGlass.GuidePlaying, bold = true,
+                            modifier = Modifier.background(Accent.copy(alpha = .14f), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 7.dp, vertical = 2.dp), lines = 1)
+                        Label((if (number > 0) "$number  ·  " else "") + status, 12, Brand.TextSecondary, lines = 1)
+                    }
                 }
                 Canvas(Modifier.size(16.dp, 36.dp).semantics { contentDescription = "أعلى وأسفل: تغيير القناة" }) {
                     val w = size.width; val h = size.height; val stroke = 1.5.dp.toPx()
@@ -113,25 +120,25 @@ private val LocalHudInteractive = staticCompositionLocalOf { true }
                     Icon(if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, null,
                         Modifier.size(23.dp), tint = Color.White)
                 }
-                HudButton(audio, "audio", Modifier.widthIn(max = 175.dp).focusRequester(audioFocus),
-                    click = { tracks(C.TRACK_TYPE_AUDIO, audioFocus, audioBounds) }) {
-                    Box(Modifier.onGloballyPositioned { audioBounds = it.boundsInWindow() }) { HudGlyph("audio", Color.White) }
-                }
-                HudButton(if (videoHeight > 0) "${videoHeight}p" else "الجودة", "quality", Modifier.focusRequester(qualityFocus),
-                    click = { tracks(C.TRACK_TYPE_VIDEO, qualityFocus, qualityBounds) }) {
-                    Box(Modifier.onGloballyPositioned { qualityBounds = it.boundsInWindow() }) { HudGlyph("quality", Color.White) }
-                }
-                HudButton("الترجمة", "subtitles", Modifier.focusRequester(subtitlesFocus),
-                    click = { tracks(C.TRACK_TYPE_TEXT, subtitlesFocus, subtitleBounds) }) {
-                    Box(Modifier.onGloballyPositioned { subtitleBounds = it.boundsInWindow() }) { PlayerTransportIcon("CC", Color.White, 23.dp) }
+                if (!tuner) {
+                    HudButton(audio, "audio", Modifier.widthIn(max = 175.dp).focusRequester(audioFocus),
+                        click = { tracks(C.TRACK_TYPE_AUDIO, audioFocus, audioBounds) }) {
+                        Box(Modifier.onGloballyPositioned { audioBounds = it.boundsInWindow() }) { HudGlyph("audio", Color.White) }
+                    }
+                    HudButton(if (videoHeight > 0) "${videoHeight}p" else "الجودة", "quality", Modifier.focusRequester(qualityFocus),
+                        click = { tracks(C.TRACK_TYPE_VIDEO, qualityFocus, qualityBounds) }) {
+                        Box(Modifier.onGloballyPositioned { qualityBounds = it.boundsInWindow() }) { HudGlyph("quality", Color.White) }
+                    }
+                    HudButton("الترجمة", "subtitles", Modifier.focusRequester(subtitlesFocus),
+                        click = { tracks(C.TRACK_TYPE_TEXT, subtitlesFocus, subtitleBounds) }) {
+                        Box(Modifier.onGloballyPositioned { subtitleBounds = it.boundsInWindow() }) { PlayerTransportIcon("CC", Color.White, 23.dp) }
+                    }
                 }
             }
         }
         Box(Modifier.align(Alignment.TopStart).padding(start = 30.dp).offset(y = (-32).dp).size(104.dp),
         contentAlignment = Alignment.TopCenter) {
-            if (channel.logo != null) AsyncImage(model = channel.logo, contentDescription = displayName,
-            imageLoader = logos, contentScale = ContentScale.Fit, alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize())
-            else IptvTelevisionIcon(Modifier.size(80.dp), Color.White)
+            TvStationLogo(channel, logos, Modifier.size(80.dp), Color.White, Alignment.TopCenter)
         }
         }
     }

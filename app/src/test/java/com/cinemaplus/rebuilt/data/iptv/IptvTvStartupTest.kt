@@ -26,4 +26,20 @@ class IptvTvStartupTest {
         assertEquals("B", IptvTvStartup.channel(values, "one", listOf("removed"))?.id)
         assertNull(IptvTvStartup.channel(emptyList(), "one", listOf("A")))
     }
+    @Test fun favoriteResumeRequiresCurrentMembership() {
+        val c = channel("A")
+        val key = TvGuideResume.key(c, IptvChannelSection.Favorites)
+        assertEquals(IptvChannelSection.Favorites, TvGuideResume.section(c, key, setOf("A")))
+        assertEquals(IptvChannelSection.All, TvGuideResume.section(c, key, emptySet()))
+    }
+
+    @Test fun resumeGroupIsScopedToSourceAndCurrentCategory() {
+        val c = channel("A")
+        val group = IptvChannelSection.Group("News")
+        val key = TvGuideResume.key(c, group)
+        assertEquals(group, TvGuideResume.section(c, key, emptySet()))
+        assertEquals(IptvChannelSection.All, TvGuideResume.section(c.copy(group = "Other"), key, emptySet()))
+        assertEquals(IptvChannelSection.All, TvGuideResume.section(c.copy(sourceId = "two"), key, emptySet()))
+        assertEquals(IptvChannelSection.All, TvGuideResume.section(c, null, emptySet()))
+    }
 }

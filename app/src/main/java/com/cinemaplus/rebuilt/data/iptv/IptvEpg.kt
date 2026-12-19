@@ -18,7 +18,7 @@ import java.util.Locale
 import java.util.TimeZone
 import javax.xml.parsers.SAXParserFactory
 
-data class IptvProgramme(val title: String, val startsAt: Long, val endsAt: Long)
+data class IptvProgramme(val title: String, val startsAt: Long, val endsAt: Long, val videoHeight: Int = 0)
 data class IptvNowNext(val current: IptvProgramme? = null, val next: IptvProgramme? = null)
 
 object IptvEpgParser {
