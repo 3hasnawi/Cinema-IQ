@@ -28,8 +28,9 @@ private data class IptvPinRequest(val token: Int, val title: String, val setup: 
     val success: () -> Unit, val cancelled: () -> Unit)
 
 /** The television section resumes a station directly; management is an explicit overlay action. */
-@Composable internal fun IptvTvScreen(onExit: () -> Unit, vm: IptvTvViewModel = viewModel()) {
+@Composable internal fun IptvTvScreen(onExit: () -> Unit, vm: IptvTvViewModel = viewModel(), selectDish: (() -> Unit)? = null) {
     val state by vm.state.collectAsState()
+    val local = state.selectedId == Satellite.ID
     val latest by rememberUpdatedState(state)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var foreground by remember { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
@@ -54,7 +55,7 @@ private data class IptvPinRequest(val token: Int, val title: String, val setup: 
     val categoryScroll = rememberLazyListState()
     val hiddenScroll = rememberLazyListState()
     val categoryCounts = remember(state.rawChannels, state.selectedId) {
-        IptvNavigation.categories(state.rawChannels, state.selectedId.orEmpty())
+        TvChannelOrder.categories(IptvNavigation.categories(state.rawChannels, state.selectedId.orEmpty()))
     }
     val channelNumbers = remember(state.rawChannels, state.selectedId) {
         IptvNavigation.numbers(state.rawChannels, state.selectedId.orEmpty())
@@ -73,8 +74,8 @@ private data class IptvPinRequest(val token: Int, val title: String, val setup: 
     val playing = current?.takeIf(vm::canPlay)
     val entryState = IptvTvEntryState.resolve(
         storageReady = state.storageReady, storageLoading = state.storageLoading,
-        hasSources = state.sources.isNotEmpty(), busy = state.busy,
-        autoStartPending = state.sources.isNotEmpty() && enteredSource != state.selectedId,
+        hasSources = local || state.sources.isNotEmpty(), busy = state.busy,
+        autoStartPending = (local || state.sources.isNotEmpty()) && enteredSource != state.selectedId,
         waitingForPin = pin != null || state.securityBusy,
         hasFailure = state.message != null && pin == null
     )
@@ -96,7 +97,7 @@ private data class IptvPinRequest(val token: Int, val title: String, val setup: 
     fun openSources(target: IptvPanel = IptvPanel.Sources) {
         val open = {
             sourceAuthorized = true; editing = null
-            panel = if (target == IptvPanel.Sources && latest.sources.isEmpty()) IptvPanel.Form else target
+            panel = if (target == IptvPanel.Sources && latest.sources.isEmpty() && selectDish == null) IptvPanel.Form else target
         }
         // A new import must not bypass existing category locks by creating fresh source/channel IDs.
         if (latest.categoryPolicy.locked.isNotEmpty()) requirePin("إدارة المصادر", success = open) else open()
@@ -127,7 +128,7 @@ private data class IptvPinRequest(val token: Int, val title: String, val setup: 
         val candidates = snapshot.rawChannels.filter {
             categoryKeys.getOrPut(it.sourceId to it.group) { IptvCategoryPolicy.key(it) } !in snapshot.categoryPolicy.hidden
         }
-        IptvTvStartup.channel(candidates, source, snapshot.collection.recent)?.let(::play)
+        IptvTvStartup.channel(candidates, source, listOfNotNull(vm.resumeChannel(source)) + snapshot.collection.recent)?.let(::play)
     }
     fun categoryAction(group: String, action: String) {
         val source = latest.selectedId ?: return
@@ -165,6 +166,10 @@ private data class IptvPinRequest(val token: Int, val title: String, val setup: 
         onDispose { lifecycle.removeObserver(observer); vm.clearUnlocks() }
     }
     LaunchedEffect(state.storageReady, state.selectedId, state.rawChannels, state.busy, panel, foreground) {
+        if (local && playingId != null && current == null) {
+            playingId = null
+            enteredSource = null
+        }
         if (foreground && state.storageReady && state.rawChannels.isNotEmpty() && enteredSource != state.selectedId && panel == null && pin == null) {
             enteredSource = state.selectedId
             resumeLatest()
@@ -184,8 +189,10 @@ private data class IptvPinRequest(val token: Int, val title: String, val setup: 
         if (playing != null) key(playing.sourceId, state.selected, sessionEpoch) {
             // Channel surfing updates the canonical ID without reallocating the player's remembered listener state.
             val seed = remember { playing }
-            IptvTvPlayer(seed, state.channels, null, true, state.selected?.allowHttp == true, vm::refreshPlayback,
-                collection = state.collection, favorite = vm::toggleFavorite, watched = { channel ->
+            val restored = remember { vm.resumeSection(seed) }
+            IptvTvPlayer(seed, state.channels, (restored as? IptvChannelSection.Group)?.name, true, state.selected?.allowHttp == true, vm::refreshPlayback,
+                startInGuide = local || restored != IptvChannelSection.All, initialSection = restored,
+                rememberPosition = vm::rememberTvPosition, collection = state.collection, favorite = vm::toggleFavorite, watched = { channel ->
                     if (vm.canPlay(channel)) { playingId = channel.id; vm.noteWatched(channel) }
                 }, loadProgrammes = vm::programmes, categoryCounts = categoryCounts, lockedGroups = locked, hiddenGroups = hidden,
                 requestGroupAccess = { group, done, cancelled ->
@@ -227,6 +234,7 @@ private data class IptvPinRequest(val token: Int, val title: String, val setup: 
                     Spacer(Modifier.height(20.dp)); Label("التلفزيون", 30, bold = true)
                     Spacer(Modifier.height(18.dp))
                     IptvButton("إضافة مصدر", Modifier.focusRequester(landingFocus)) { openSources(IptvPanel.Form) }
+                    if (selectDish != null) IptvButton("الدش الداخلي") { selectDish() }
                     IptvButton("العودة") { vm.clearUnlocks(); onExit() }
                 }
                 IptvTvEntryState.Recovery -> {
@@ -241,7 +249,7 @@ private data class IptvPinRequest(val token: Int, val title: String, val setup: 
                             else -> IptvButton("إعادة المحاولة", Modifier.focusRequester(landingFocus)) { enteredSource = null; vm.reload(true) }
                         }
                         // Source management is explicit recovery after a real failure, never startup content.
-                        if (state.message != null) IptvButton("تعديل الاتصال") { openSources() }
+                        if (selectDish != null || state.message != null) IptvButton(if (selectDish != null) "إعدادات مصادر التلفزيون" else "تعديل الاتصال") { openSources() }
                     }
                     IptvButton("العودة", if (!state.storageReady) Modifier.focusRequester(landingFocus) else Modifier) { vm.clearUnlocks(); onExit() }
                 }
@@ -250,14 +258,22 @@ private data class IptvPinRequest(val token: Int, val title: String, val setup: 
         key(panel, managingGroup, dialogEpoch) {
             when (panel) {
                 IptvPanel.Form -> if (sourceAuthorized) key(editing?.id ?: "new") {
-                    IptvSourceForm(editing, state, ::dismiss) { source ->
+                    IptvSourceForm(editing, state, {
+                        dismiss()
+                    }) { source ->
                         vm.connect(source) { panel = null; sourceAuthorized = false; enteredSource = null; playingId = null }
                     }
                 }
-                IptvPanel.Sources -> if (sourceAuthorized) IptvDialog("المصادر", ::dismiss, first, compact = true) {
+                IptvPanel.Sources -> if (sourceAuthorized) IptvDialog("إعدادات مصادر التلفزيون", ::dismiss, first, compact = true) {
+                    if (selectDish != null) {
+                        IptvButton(if (local) "✓ الدش الداخلي" else "الدش الداخلي", Modifier.focusRequester(first), !state.busy) {
+                            dismiss()
+                            if (!local) { playingId = null; enteredSource = null; selectDish() }
+                        }
+                    }
                     state.sources.forEachIndexed { index, source ->
                         IptvButton((if (source.id == state.selectedId) "✓ " else "") + source.name,
-                            if (index == 0) Modifier.focusRequester(first) else Modifier, !state.busy) {
+                            if (index == 0 && selectDish == null) Modifier.focusRequester(first) else Modifier, !state.busy) {
                             dismiss(); playingId = null; enteredSource = null; vm.select(source)
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -265,7 +281,7 @@ private data class IptvPinRequest(val token: Int, val title: String, val setup: 
                             IptvButton("حذف", enabled = !state.busy) { editing = source; panel = IptvPanel.DeleteSource }
                         }
                     }
-                    IptvButton("إضافة مصدر", enabled = !state.busy) { editing = null; panel = IptvPanel.Form }
+                    IptvButton("إضافة مصدر خارجي", enabled = !state.busy) { editing = null; panel = IptvPanel.Form }
                     IptvButton("تحديث القنوات", enabled = !state.busy) { vm.reload(force = true) }
                     IptvButton("رجوع", onClick = ::dismiss)
                 }

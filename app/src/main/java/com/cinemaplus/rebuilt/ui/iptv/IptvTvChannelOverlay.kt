@@ -3,13 +3,8 @@ package com.cinemaplus.rebuilt.ui.iptv
 import android.util.Log
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
@@ -36,6 +31,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInputModeManager
@@ -47,8 +44,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.Button
-import androidx.tv.material3.ButtonDefaults
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import com.cinemaplus.rebuilt.data.iptv.*
 import com.cinemaplus.rebuilt.ui.*
 import coil.ImageLoader
@@ -74,6 +71,7 @@ private inline fun overlayFocusLog(message: () -> String) {
     requestGroupAccess: ((String?, () -> Unit, () -> Unit) -> Unit)? = null, manageCategory: ((String?) -> Unit)? = null,
     manageSources: (() -> Unit)? = null, canonicalNumbers: Map<String, Int>? = null,
     sectionChanged: (IptvChannelSection) -> Unit = {},
+    favorites: Set<String>, toggleFavorite: (IptvChannel) -> Unit,
     preparedGuide: IptvTvGuideSnapshot?, logos: ImageLoader
 ) {
     val groups = categoryCounts ?: remember(channels, current.sourceId) { IptvNavigation.categories(channels, current.sourceId) }
@@ -113,11 +111,37 @@ private inline fun overlayFocusLog(message: () -> String) {
     val channelFocus = remember { FocusRequester() }
     val categoryFocus = remember { FocusRequester() }
     val searchFocus = remember { FocusRequester() }
+    val manageFocus = remember { FocusRequester() }
+    val sourcesFocus = remember { FocusRequester() }
+    val toolbar = remember(manageCategory != null, manageSources != null) {
+        listOfNotNull(searchFocus, manageFocus.takeIf { manageCategory != null }, sourcesFocus.takeIf { manageSources != null })
+    }
+    var toolbarIndex by remember { mutableIntStateOf(-1) }
     val doneFocus = remember { FocusRequester() }
     val emptyFocus = remember { FocusRequester() }
-    val channelScroll = rememberLazyListState()
+    // Compose the playing row on the first pass, even when it is far down the guide.
+    val channelScroll = rememberLazyListState(
+        initialFirstVisibleItemIndex = ((page?.indexById?.get(current.id) ?: 0) - 3).coerceAtLeast(0)
+    )
+    var categoriesReady by remember { mutableStateOf(false) }
+    val entrance = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(Unit) {
+        // Let the first focus and measure pass settle before timing the slide.
+        withFrameNanos { }
+        entrance.animateTo(1f, tween(320, easing = androidx.compose.animation.core.CubicBezierEasing(.22f, .12f, .18f, 1f)))
+        categoriesReady = true
+    }
+    val scrollScope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val navigation = remember(visible, context) { TvGuideNavigation(channelScroll, scrollScope, context) }
+    DisposableEffect(navigation, window.isWindowFocused, categoriesOpen, searchMode) {
+        onDispose { navigation.stop(false) }
+    }
     val categoryScroll = rememberLazyListState()
-    val target = focusedChannelId.takeIf { page?.indexById?.containsKey(it) == true } ?: visible.firstOrNull()?.id
+    // Read focus IDs only while restoring focus. D-pad movement must not recompose the guide.
+    val target = if (pending == OverlayDestination.Channels) {
+        focusedChannelId.takeIf { page?.indexById?.containsKey(it) == true } ?: visible.firstOrNull()?.id
+    } else null
     val categories = remember(groups, hiddenGroups, lockedGroups, numbering.size) {
         listOf(OverlayCategory("all", IptvChannelSection.All, "كل القنوات · ${numbering.size}"),
             OverlayCategory("favorites", IptvChannelSection.Favorites, "المفضلة")) +
@@ -125,7 +149,7 @@ private inline fun overlayFocusLog(message: () -> String) {
                 OverlayCategory("group:$name", IptvChannelSection.Group(name), "$name · $count", name in lockedGroups)
             }
     }
-    val categoryTarget = categories.firstOrNull { it.key == focusedCategoryKey }
+    val categoryTarget = categories.firstOrNull { pending == OverlayDestination.Categories && it.key == focusedCategoryKey }
         ?: categories.firstOrNull { it.section == browsingSection } ?: categories.first()
     fun observeFocus(destination: OverlayDestination, key: String, index: Int, focused: Boolean) {
         val observed = OverlayObservedFocus(destination, key)
@@ -192,6 +216,21 @@ private inline fun overlayFocusLog(message: () -> String) {
             searchSession -> cancelSearch()
             else -> { hideKeyboard(); close() }
         }
+    }
+    fun toolbarKey(key: KeyEvent): Boolean {
+        if (editor.editing || editor.focused || searchMode || categoriesOpen) return false
+        val index = toolbarIndex
+        val code = key.keyCode
+        if (code != KeyEvent.KEYCODE_DPAD_LEFT && (index < 0 || code !in listOf(
+                KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_DOWN))) return false
+        if (key.action != KeyEvent.ACTION_DOWN || key.repeatCount != 0) return true
+        if (code == KeyEvent.KEYCODE_DPAD_DOWN || (code == KeyEvent.KEYCODE_DPAD_RIGHT && index == 0)) {
+            pending = OverlayDestination.Channels
+        } else {
+            val next = if (code == KeyEvent.KEYCODE_DPAD_LEFT) (index + 1) % toolbar.size else index - 1
+            toolbar[next].requestFocus()
+        }
+        return true
     }
     fun openCategories() {
         hideKeyboard(); searchMode = false; categoriesOpen = true
@@ -278,13 +317,15 @@ private inline fun overlayFocusLog(message: () -> String) {
             OverlayDestination.Channels -> {
                 val index = page?.indexById?.get(target) ?: -1
                 if (index >= 0) {
-                    channelScroll.scrollToItem(index)
+                    if (channelScroll.layoutInfo.visibleItemsInfo.none { it.index == index }) channelScroll.scrollToItem(index)
                     Triple(channelFocus, OverlayObservedFocus(OverlayDestination.Channels, visible[index].id), index)
                 } else Triple(emptyFocus, OverlayObservedFocus(OverlayDestination.Empty, "empty"), -1)
             }
             OverlayDestination.Categories -> {
                 val index = categories.indexOfFirst { it.key == categoryTarget.key }.coerceAtLeast(0)
-                categoryScroll.scrollToItem(index)
+                if (categoryScroll.layoutInfo.visibleItemsInfo.none { it.index == index }) {
+                    categoryScroll.scrollToItem((index - 3).coerceAtLeast(0))
+                }
                 Triple(categoryFocus, OverlayObservedFocus(OverlayDestination.Categories, categoryTarget.key), index)
             }
             OverlayDestination.Search -> Triple(searchFocus, OverlayObservedFocus(OverlayDestination.Search, "search"), -1)
@@ -316,16 +357,27 @@ private inline fun overlayFocusLog(message: () -> String) {
             val channelWidth = (maxWidth * .32f).coerceIn(288.dp, 360.dp)
             val categoryWidth = (maxWidth * .19f).coerceIn(168.dp, 196.dp)
             val edgeInset = (maxWidth * .032f).coerceIn(20.dp, 36.dp)
-            val fadeWidth by animateFloatAsState(if (categoriesOpen) .82f else .61f, tween(180), label = "guide-fade-width")
-            // Physical LTR coordinates keep the unbounded, noninteractive fade on the LEFT in Arabic too.
-            Box(Modifier.fillMaxHeight().fillMaxWidth(fadeWidth).background(IptvTvGlass.GuideBrush))
-            Row(Modifier.fillMaxHeight().padding(end = edgeInset, top = 24.dp, bottom = 18.dp),
+            // Both panes keep their measured width. Move their layers together, including the gap.
+            val reveal = animateFloatAsState(if (categoriesOpen) 1f else 0f,
+                tween(if (categoriesOpen) 235 else 185, easing = androidx.compose.animation.core.LinearOutSlowInEasing),
+                label = "guide-categories")
+            val travel = categoryWidth + 24.dp
+            Box(Modifier.fillMaxHeight().fillMaxWidth(.82f).graphicsLayer {
+                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, .5f)
+                scaleX = ((.61f + .21f * reveal.value) / .82f) * entrance.value
+            }.background(IptvTvGlass.GuideBrush))
+            Row(Modifier.padding(end = edgeInset, top = 24.dp, bottom = 18.dp)
+                .width(channelWidth + travel).fillMaxHeight().graphicsLayer {
+                    translationX = travel.toPx() * (1f - reveal.value) +
+                        (channelWidth + edgeInset + 60.dp).toPx() * (1f - entrance.value)
+                },
                 horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.Top) {
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                     Box(Modifier.width(channelWidth).fillMaxHeight()
                         .onFocusChanged { channelPaneHasFocus = it.hasFocus }.focusGroup().onPreviewKeyEvent { event ->
                         val key = event.nativeKeyEvent
-                        if (key.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT && !editor.editing && !editor.focused) {
+                        if (toolbarKey(key)) true
+                        else if (key.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT && !editor.editing && !editor.focused) {
                             if (key.action == KeyEvent.ACTION_DOWN) openCategories()
                             true
                         } else false
@@ -333,22 +385,37 @@ private inline fun overlayFocusLog(message: () -> String) {
                         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
-                                    Label("القنوات", 18, bold = true)
+                                    val heading = when (val section = browsingSection) {
+                                        IptvChannelSection.All -> "كل القنوات"
+                                        IptvChannelSection.Favorites -> "المفضلة"
+                                        IptvChannelSection.Recent -> "المشاهدة مؤخراً"
+                                        is IptvChannelSection.Group -> section.name
+                                    }
+                                    Label(heading, 18, bold = true, lines = 1)
                                     Label(if (query.isBlank()) "${visible.size} قناة" else "نتائج البحث · ${visible.size}", 11, Brand.TextSecondary)
                                 }
                                 OverlayButton("البحث", Modifier.testTag("iptv.tv.search").focusRequester(searchFocus)
                                     .onFocusChanged {
+                                        if (it.isFocused) toolbarIndex = 0 else if (toolbarIndex == 0) toolbarIndex = -1
                                         observeFocus(OverlayDestination.Search, "search", -1, it.isFocused)
                                         if (it.isFocused) lastDestination = OverlayDestination.Search
                                     }, Icons.Rounded.Search, iconOnly = true) {
                                     beginSearch()
                                 }
                                 if (manageCategory != null) OverlayButton("إدارة التصنيفات", icon = Icons.Rounded.MoreVert, iconOnly = true,
-                                    modifier = Modifier.testTag("iptv.tv.manage")) {
+                                    modifier = Modifier.testTag("iptv.tv.manage").focusRequester(manageFocus)
+                                        .onFocusChanged {
+                                            val index = toolbar.indexOf(manageFocus)
+                                            if (it.isFocused) toolbarIndex = index else if (toolbarIndex == index) toolbarIndex = -1
+                                        }) {
                                     lastDestination = OverlayDestination.Channels; manageCategory(null)
                                 }
-                                if (manageSources != null) OverlayButton("المصادر والاشتراكات", icon = Icons.Rounded.Settings, iconOnly = true,
-                                    modifier = Modifier.testTag("iptv.tv.sources")) {
+                                if (manageSources != null) OverlayButton("إعدادات مصادر التلفزيون", icon = Icons.Rounded.Settings, iconOnly = true,
+                                    modifier = Modifier.testTag("iptv.tv.sources").focusRequester(sourcesFocus)
+                                        .onFocusChanged {
+                                            val index = toolbar.indexOf(sourcesFocus)
+                                            if (it.isFocused) toolbarIndex = index else if (toolbarIndex == index) toolbarIndex = -1
+                                        }) {
                                     hideKeyboard(); close(); manageSources()
                                 }
                             }
@@ -364,41 +431,73 @@ private inline fun overlayFocusLog(message: () -> String) {
                             }
                             if (filtering) CircularProgressIndicator(Modifier.size(18.dp).align(Alignment.CenterHorizontally),
                                 color = Brand.TextSecondary, strokeWidth = 2.dp)
-                            LazyColumn(state = channelScroll, modifier = Modifier.fillMaxWidth().weight(1f).focusGroup(),
-                                verticalArrangement = Arrangement.spacedBy(5.dp), contentPadding = PaddingValues(3.dp)) {
-                                itemsIndexed(visible, key = { _, item -> item.id }) { index, item ->
-                                    IptvChannelRow(item, numbering[item.id] ?: 0, item.id == current.id, logos,
-                                        Modifier.testTag("iptv.tv.channel.${item.id}")
-                                            .then(if (item.id == target) Modifier.focusRequester(channelFocus) else Modifier)
-                                            .focusProperties { if (index == 0) up = searchFocus }
-                                            .onFocusChanged {
-                                                observeFocus(OverlayDestination.Channels, item.id, index, it.isFocused)
-                                                if (it.isFocused) { focusedChannelId = item.id; lastDestination = OverlayDestination.Channels }
-                                            },
-                                        translucent = true) {
-                                        hideKeyboard(); tune(item, browsingSection)
+                            Box(Modifier.fillMaxWidth().weight(1f)) {
+                                LazyColumn(state = channelScroll, modifier = Modifier.fillMaxSize().focusGroup()
+                                    .graphicsLayer()
+                                    .drawWithContent { navigation.draw(this, visible, numbering, favorites) },
+                                    verticalArrangement = Arrangement.spacedBy(5.dp), contentPadding = PaddingValues(3.dp)) {
+                                    itemsIndexed(visible, key = { _, item -> item.id }) { index, item ->
+                                        val rowFocus = remember { FocusRequester() }
+                                        DisposableEffect(navigation, index) {
+                                            navigation.mounted[index] = rowFocus
+                                            onDispose { navigation.mounted.remove(index, rowFocus) }
+                                        }
+                                        IptvChannelRow(item, numbering[item.id] ?: 0, item.id == current.id, logos,
+                                            Modifier.testTag("iptv.tv.channel.${item.id}")
+                                                .focusRequester(rowFocus)
+                                                .onPreviewKeyEvent { navigation.move(it.nativeKeyEvent, index) }
+                                                .then(if (item.id == target) Modifier.focusRequester(channelFocus) else Modifier)
+                                                .focusProperties { if (index == 0) up = searchFocus }
+                                                .onFocusChanged {
+                                                    observeFocus(OverlayDestination.Channels, item.id, index, it.isFocused)
+                                                    if (it.isFocused) { focusedChannelId = item.id; lastDestination = OverlayDestination.Channels }
+                                                },
+                                            navigation = navigation, favorite = item.id in favorites,
+                                            onLongPress = {
+                                                val selected = navigation.selectedIndex(index)
+                                                val station = visible[selected]
+                                                if (browsingSection == IptvChannelSection.Favorites && station.id in favorites) {
+                                                    focusedChannelId = (visible.getOrNull(selected + 1) ?: visible.getOrNull(selected - 1))?.id.orEmpty()
+                                                    pending = OverlayDestination.Channels
+                                                }
+                                                toggleFavorite(station)
+                                            }) {
+                                            val station = visible[navigation.selectedIndex(index)]
+                                            if (station.tuner == null || station.id == current.id) hideKeyboard()
+                                            else {
+                                                focusedChannelId = station.id
+                                                searchSession = false
+                                            }
+                                            tune(station, browsingSection)
+                                        }
                                     }
-                                }
-                                if (visible.isEmpty() && !filtering) item {
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Label("لا توجد قنوات مطابقة.", 13, Brand.TextSecondary)
-                                        OverlayButton(if (query.isBlank()) "التصنيفات" else "مسح البحث", Modifier.focusRequester(emptyFocus)
-                                            .onFocusChanged { observeFocus(OverlayDestination.Empty, "empty", -1, it.isFocused) }) {
-                                            if (query.isBlank()) openCategories() else { query = ""; focusedChannelId = ""; pending = OverlayDestination.Channels }
+                                    if (visible.isEmpty() && !filtering) item {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Label("لا توجد قنوات مطابقة.", 13, Brand.TextSecondary)
+                                            OverlayButton(if (query.isBlank()) "التصنيفات" else "مسح البحث", Modifier.focusRequester(emptyFocus)
+                                                .onFocusChanged { observeFocus(OverlayDestination.Empty, "empty", -1, it.isFocused) }) {
+                                                if (query.isBlank()) openCategories() else { query = ""; focusedChannelId = ""; pending = OverlayDestination.Channels }
+                                            }
                                         }
                                     }
                                 }
+                                page?.indexById?.get(current.id)?.let { index ->
+                                    LiveIndicator(navigation, index, Modifier.align(Alignment.TopEnd))
+                                }
                             }
                             if (!searchMode) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Label("OK تشغيل", 11, Brand.TextSecondary)
+                                Label("OK تشغيل · مطوّل للمفضلة", 11, Brand.TextSecondary)
                                 OverlayButton("التصنيفات", Modifier.testTag("iptv.tv.categories.open"), icon = Icons.Rounded.ArrowForward) { openCategories() }
                             }
                         }
                     }
-                    AnimatedVisibility(categoriesOpen,
-                        enter = fadeIn(tween(160)) + expandHorizontally(tween(160), expandFrom = Alignment.End),
-                        exit = fadeOut(tween(120)) + shrinkHorizontally(tween(120), shrinkTowards = Alignment.End)) {
-                        Box(Modifier.width(categoryWidth).fillMaxHeight().testTag("iptv.tv.categories").focusGroup()
+                    // Prepare only the visible category rows after entry. Park the closed pane
+                    // beyond the physical edge, outside accessibility and directional focus.
+                    if (categoriesReady || categoriesOpen) {
+                        Box(Modifier.width(categoryWidth).fillMaxHeight().graphicsLayer {
+                            translationX = edgeInset.toPx() * (1f - reveal.value)
+                        }.then(if (categoriesOpen) Modifier.testTag("iptv.tv.categories") else Modifier.clearAndSetSemantics {})
+                            .focusGroup()
                             .onPreviewKeyEvent { event ->
                                 val key = event.nativeKeyEvent
                                 when (key.keyCode) {
@@ -410,14 +509,14 @@ private inline fun overlayFocusLog(message: () -> String) {
                             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     Label("التصنيفات", 17, bold = true, modifier = Modifier.weight(1f))
-                                    if (manageCategory != null) OverlayButton("إدارة التصنيفات", icon = Icons.Rounded.MoreVert, iconOnly = true) {
+                                    if (manageCategory != null) OverlayButton("إدارة التصنيفات", Modifier.focusProperties { canFocus = categoriesOpen }, icon = Icons.Rounded.MoreVert, iconOnly = true) {
                                         lastDestination = OverlayDestination.Categories; manageCategory(null)
                                     }
                                 }
                                 LazyColumn(state = categoryScroll, modifier = Modifier.fillMaxWidth().weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(4.dp), contentPadding = PaddingValues(3.dp)) {
                                     itemsIndexed(categories, key = { _, item -> item.key }) { index, entry ->
-                                        OverlayButton(entry.label, Modifier.fillMaxWidth()
+                                        OverlayButton(entry.label, Modifier.fillMaxWidth().focusProperties { canFocus = categoriesOpen }
                                             .then(if (entry.key == categoryTarget.key) Modifier.focusRequester(categoryFocus) else Modifier)
                                             .onFocusChanged {
                                                 observeFocus(OverlayDestination.Categories, entry.key, index, it.isFocused)
@@ -433,7 +532,7 @@ private inline fun overlayFocusLog(message: () -> String) {
                                             selected = entry.section == browsingSection, category = true) { selectCategory(entry) }
                                     }
                                 }
-                                OverlayButton("رجوع إلى القنوات", Modifier.fillMaxWidth(), icon = Icons.Rounded.Close) { returnToChannels() }
+                                OverlayButton("رجوع إلى القنوات", Modifier.fillMaxWidth().focusProperties { canFocus = categoriesOpen }, icon = Icons.Rounded.Close) { returnToChannels() }
                             }
                         }
                     }
@@ -449,20 +548,34 @@ private inline fun overlayFocusLog(message: () -> String) {
 ) {
     var focused by remember { mutableStateOf(false) }
     val shape = if (iconOnly) CircleShape else RoundedCornerShape(10.dp)
-    Button(action, modifier.heightIn(min = 44.dp).then(if (iconOnly) Modifier.width(44.dp) else Modifier)
+    Row(modifier.heightIn(min = 44.dp).then(if (iconOnly) Modifier.width(44.dp) else Modifier)
         .onFocusChanged { focused = it.isFocused }
         .background(when {
             focused && !category -> IptvTvGlass.GuideRowFocusedBrush
             focused || selected -> IptvTvGlass.GuideCategoryFocusedBrush
             else -> IptvTvGlass.GuideRowQuietBrush
         }, shape)
-        .semantics { contentDescription = label },
-        shape = ButtonDefaults.shape(shape),
-        scale = ButtonDefaults.scale(scale = 1f, focusedScale = 1f, pressedScale = 1f),
-        colors = ButtonDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Color.Transparent,
-            contentColor = Color.White, focusedContentColor = Color.White),
-        contentPadding = PaddingValues(horizontal = if (iconOnly) 10.dp else 12.dp, vertical = 8.dp)) {
+        .semantics { contentDescription = label }
+        .clickable(interactionSource = null, indication = null, role = androidx.compose.ui.semantics.Role.Button, onClick = action)
+        .padding(horizontal = if (iconOnly) 10.dp else 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
         if (icon != null) Icon(icon, null, Modifier.size(20.dp), tint = Color.White)
         if (!iconOnly) { if (icon != null) Spacer(Modifier.width(7.dp)); Label(label, 13, bold = focused || selected, lines = 1) }
+    }
+}
+
+// Outside the lazy viewport so the focus outline and channel name keep their full width.
+@Composable private fun LiveIndicator(navigation: TvGuideNavigation, index: Int, modifier: Modifier) {
+    val visible by remember(navigation, index) { derivedStateOf { navigation.playingCenter(index) != null } }
+    if (!visible) return
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Row(modifier.graphicsLayer {
+            translationX = -size.width - 8.dp.toPx()
+            translationY = (navigation.playingCenter(index) ?: -size.height) - size.height / 2f
+        }.testTag("iptv.tv.live"), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Box(Modifier.size(8.dp).background(Color(0xFFFF353D), CircleShape))
+            Label("LIVE", 13, Color.White, bold = true, lines = 1)
+        }
     }
 }

@@ -49,7 +49,7 @@ class IptvTvActivity : ComponentActivity() {
             CompositionLocalProvider(LocalCinemaTypeface provides family, LocalLayoutDirection provides LayoutDirection.Rtl) {
                 MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Ink, surface = Panel), typography = type) {
                     androidx.tv.material3.MaterialTheme {
-                        if (television) TvScaled { IptvTvScreen(onExit = { finish() }) }
+                        if (television) TvScaled { TelevisionSources(onExit = { finish() }) }
                         else IptvMobileScreen(onExit = { finish() })
                     }
                 }

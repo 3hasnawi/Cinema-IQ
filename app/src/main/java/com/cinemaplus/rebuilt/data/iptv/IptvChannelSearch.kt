@@ -31,7 +31,7 @@ object IptvChannelSearch {
 
     private val whitespace = Regex("\\s+")
 
-    private fun normalize(value: String): String = buildString {
+    internal fun normalize(value: String): String = buildString {
         for (character in Normalizer.normalize(value, Normalizer.Form.NFKD)) when (character) {
             in '\u064B'..'\u065F', '\u0670', '\u0640' -> Unit
             'أ', 'إ', 'آ' -> append('ا')

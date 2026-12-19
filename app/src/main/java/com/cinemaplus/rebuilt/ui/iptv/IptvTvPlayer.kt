@@ -55,6 +55,8 @@ import kotlinx.coroutines.*
     requestGroupAccess: ((String?, () -> Unit, () -> Unit) -> Unit)? = null, manageCategory: ((String?) -> Unit)? = null,
     manageSources: (() -> Unit)? = null, channelChanged: (IptvChannel) -> Unit = {},
     canContinuePlayback: ((IptvChannel) -> Boolean)? = null, categoryVisitEnded: (() -> Unit)? = null,
+    initialSection: IptvChannelSection? = null,
+    rememberPosition: (IptvChannel, IptvChannelSection) -> Unit = { _, _ -> },
     canonicalNumbers: Map<String, Int>? = null, onExit: (IptvChannel, String?) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val view = LocalView.current; val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -84,7 +86,7 @@ import kotlinx.coroutines.*
     var linkRenewed by remember { mutableStateOf(false) }
     var terminalFailure by remember { mutableStateOf(false) }
     var group by remember { mutableStateOf(initialGroup) }
-    var televisionSection by remember { mutableStateOf<IptvChannelSection>(initialGroup?.let { IptvChannelSection.Group(it) } ?: IptvChannelSection.All) }
+    var televisionSection by remember { mutableStateOf<IptvChannelSection>(initialSection ?: initialGroup?.let { IptvChannelSection.Group(it) } ?: IptvChannelSection.All) }
     var attempt by remember { mutableIntStateOf(0) }
     var guide by remember { mutableStateOf(startInGuide) }
     var controls by remember { mutableStateOf(true) }
@@ -97,6 +99,10 @@ import kotlinx.coroutines.*
         else IptvNavigation.channels(channels, initial.sourceId, group)
     }
     val channelNumbers = canonicalNumbers ?: remember(channels, initial.sourceId) { IptvNavigation.numbers(channels, initial.sourceId) }
+    // A highlighted row is not a tune. Only remember the decoder selection and its guide section.
+    LaunchedEffect(television, channel.id, televisionSection) {
+        if (television && queue.any { it.id == channel.id }) rememberPosition(channel, televisionSection)
+    }
     val tvLogos = if (television) rememberIptvLogos() else null
     // Prepare authorized guide pages during playback, rather than rebuilding them on every OK.
     // Identity tokens synchronously reject an old projection when a PIN visit or source changes.
@@ -122,9 +128,11 @@ import kotlinx.coroutines.*
     // A recent/favorite update can keep current-catalog rows mounted while collection pages refresh.
     // A revoked authorization projection still rejects that snapshot immediately.
     val guideSnapshot = preparedSnapshot?.takeIf { it.first === guideCatalog }?.second
-    val liveLoadControl = remember(television, allowHttp) { if (television) IptvTvLiveLoadControl() else null }
+    val satellite = initial.tuner != null
+    val liveLoadControl = remember(television, allowHttp) { if (television && !satellite) IptvTvLiveLoadControl() else null }
     var routeAvailable by remember { mutableStateOf(true) }
     val player = remember(allowHttp, television) {
+        if (satellite) return@remember null
         val factory = DefaultHttpDataSource.Factory().setUserAgent("Cinema-iQ-IPTV/1.0")
             .setConnectTimeoutMs(15_000).setReadTimeoutMs(20_000).setAllowCrossProtocolRedirects(allowHttp)
         val restricted = androidx.media3.datasource.ResolvingDataSource.Factory(factory,
@@ -171,7 +179,7 @@ import kotlinx.coroutines.*
         IptvReconnectPolicy.televisionRetry(retryFailure, retryCount, retryAfter, linkRenewed)
         else IptvReconnectPolicy.retry(retryFailure, retryCount, retryAfter)
     fun retryFromTracks() {
-        if (player.playerError == null || retryFailure == IptvFailure.HttpConsent || !eligible(channel)) return
+        if (player?.playerError == null || retryFailure == IptvFailure.HttpConsent || !eligible(channel)) return
         if (television && android.os.SystemClock.elapsedRealtime() < retryNotBefore) return
         terminalFailure = false; retryNeeded = false; error = null; attempt++
     }
@@ -182,6 +190,10 @@ import kotlinx.coroutines.*
     fun openGuide() {
         pendingRestore = null
         controls = false
+        if (satellite && queue.none { it.id == channel.id }) {
+            televisionSection = IptvChannelSection.All
+            group = null
+        }
         guide = true
     }
     // Keep the opening key tied to the player even after focus moves into the guide.
@@ -212,9 +224,11 @@ import kotlinx.coroutines.*
         linkRenewed = false; terminalFailure = false; programmeInfo = IptvNowNext(); tracks = Tracks.EMPTY
         liveLoadControl?.resetStability()
         hasPlayed = false
+        if (satellite) isPlaying = false
         controls = true; interaction++; error = null; loading = true; videoHeight = 0
     }
     fun togglePlayback() {
+        if (player == null) return
         if (!pausedByUser && (player.isPlaying || player.playWhenReady || retryNeeded)) {
             pausedByUser = true; retryNeeded = false; refreshTask?.cancel(); requestGeneration++; refreshing = false
             player.pause(); loading = false
@@ -246,6 +260,9 @@ import kotlinx.coroutines.*
             if (runCatching { target.requestFocus() }.getOrDefault(false)) { pendingRestore = null; return@LaunchedEffect }
         }
     }
+    LaunchedEffect(latestChannels) {
+        if (satellite) latestChannels.firstOrNull { it.id == channel.id }?.let { channel = it }
+    }
     LaunchedEffect(channel.id, foreground) {
         if (!television || !foreground || !eligible(channel)) return@LaunchedEffect
         programmeInfo = IptvNowNext()
@@ -256,7 +273,14 @@ import kotlinx.coroutines.*
             delay(60_000)
         }
     }
-    DisposableEffect(player, lifecycle) {
+    if (player == null) DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == leavePlayback) { foreground = false; isPlaying = false }
+            if (event == enterPlayback) { foreground = true; loading = true; attempt++ }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    } else DisposableEffect(player, lifecycle) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(value: Boolean) {
                 isPlaying = value; view.keepScreenOn = value && foreground
@@ -330,7 +354,7 @@ import kotlinx.coroutines.*
             lifecycle.removeObserver(observer); player.removeListener(listener); view.keepScreenOn = false; player.release()
         }
     }
-    LaunchedEffect(television, foreground, player) {
+    if (player != null) LaunchedEffect(television, foreground, player) {
         if (!television || !foreground) return@LaunchedEffect
         var lostRoute = false
         iptvDefaultRoute(context).collect { available ->
@@ -344,13 +368,13 @@ import kotlinx.coroutines.*
             lostRoute = !available
         }
     }
-    LaunchedEffect(channels, channel.id, television, player) {
+    if (player != null) LaunchedEffect(channels, channel.id, television, player) {
         if (television && !eligible(channel)) {
             refreshTask?.cancel(); requestGeneration++; refreshing = false
             retryNeeded = false; loading = false; player.stop(); view.keepScreenOn = false
         }
     }
-    LaunchedEffect(channel.id, channel.url, attempt, player, foreground) {
+    if (player != null) LaunchedEffect(channel.id, channel.url, attempt, player, foreground) {
         if (!foreground || pausedByUser || retryNeeded || terminalFailure || !eligible(channel)) return@LaunchedEffect
         if (!television || player.currentMediaItem != null) delay(180) // Collapse channel repeats; open TV's first channel immediately.
         if (!foreground || pausedByUser || retryNeeded || terminalFailure || !eligible(channel)) return@LaunchedEffect
@@ -365,7 +389,7 @@ import kotlinx.coroutines.*
         player.setMediaItem(MediaItem.Builder().setUri(channel.url).setMediaId(channel.id).build())
         player.prepare(); player.playWhenReady = true
     }
-    LaunchedEffect(retryNeeded, retryCount, retryFailure, retryAfter, retryNotBefore, channel.id, foreground, pausedByUser, terminalFailure, requestGeneration) {
+    if (player != null) LaunchedEffect(retryNeeded, retryCount, retryFailure, retryAfter, retryNotBefore, channel.id, foreground, pausedByUser, terminalFailure, requestGeneration) {
         if (!retryNeeded || terminalFailure || !eligible(channel) || !IptvReconnectPolicy.allowed(foreground, pausedByUser)) return@LaunchedEffect
         val requested = channel; val pending = IptvPendingReconnect(requested, requestGeneration); val failure = retryFailure
         val plan = retryPlan()
@@ -455,7 +479,7 @@ import kotlinx.coroutines.*
     LaunchedEffect(isPlaying, channel.id) {
         if (isPlaying) { delay(30_000); retryCount = 0; linkRenewed = false; liveLoadControl?.resetStability() }
     }
-    LaunchedEffect(loading, channel.id, attempt, foreground, pausedByUser) {
+    if (player != null) LaunchedEffect(loading, channel.id, attempt, foreground, pausedByUser) {
         if (loading && IptvReconnectPolicy.allowed(foreground, pausedByUser)) {
             delay(30_000)
             if (!terminalFailure && !retryNeeded && eligible(channel) && (player.playbackState == Player.STATE_BUFFERING || player.playbackState == Player.STATE_IDLE)) {
@@ -464,7 +488,7 @@ import kotlinx.coroutines.*
             }
         }
     }
-    LaunchedEffect(player, television, channel.id, foreground, pausedByUser, attempt) {
+    if (player != null) LaunchedEffect(player, television, channel.id, foreground, pausedByUser, attempt) {
         if (!television) return@LaunchedEffect
         val watchdog = IptvLiveStallWatchdog()
         while (isActive) {
@@ -514,8 +538,8 @@ import kotlinx.coroutines.*
         }
         if (key.keyCode in listOf(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_CHANNEL_DOWN)) {
             if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0) when (key.keyCode) {
-                KeyEvent.KEYCODE_CHANNEL_UP -> surf(-1)
-                KeyEvent.KEYCODE_CHANNEL_DOWN -> surf(1)
+                KeyEvent.KEYCODE_CHANNEL_UP -> surf(1)
+                KeyEvent.KEYCODE_CHANNEL_DOWN -> surf(-1)
                 else -> togglePlayback()
             }
             true
@@ -527,7 +551,18 @@ import kotlinx.coroutines.*
         val videoModifier = if (startInBrowser) Modifier.width(previewWidth).aspectRatio(16f / 9f)
             .align(if (fullscreen) Alignment.Center else Alignment.TopCenter)
             .absoluteOffset(x = if (wideBrowser) -(maxWidth - previewWidth) / 2 else 0.dp) else Modifier.fillMaxSize()
-        AndroidView(factory = { ctx ->
+        if (player == null) {
+            val tuned = channel
+            if (foreground && eligible(tuned)) SatelliteSurface(checkNotNull(tuned.tuner), attempt, videoModifier,
+                onHeight = { if (foreground && tuned.id == channel.id) videoHeight = it }) { pending, failure ->
+                if (foreground && tuned.id == channel.id && eligible(tuned)) {
+                    loading = pending
+                    error = failure
+                    isPlaying = !pending && failure == null
+                    if (isPlaying) currentWatched(tuned)
+                }
+            }
+        } else AndroidView(factory = { ctx ->
             val playerView = if (television) PlayerView(ctx) else
                 LayoutInflater.from(ctx).inflate(com.cinemaplus.rebuilt.R.layout.iptv_player_surface, null, false) as PlayerView
             playerView.apply {
@@ -543,8 +578,8 @@ import kotlinx.coroutines.*
             val key = event.nativeKeyEvent
             if (television && key.keyCode in listOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT)) {
                 if (key.action == KeyEvent.ACTION_DOWN) when (key.keyCode) {
-                    KeyEvent.KEYCODE_DPAD_UP -> surf(-1)
-                    KeyEvent.KEYCODE_DPAD_DOWN -> surf(1)
+                    KeyEvent.KEYCODE_DPAD_UP -> surf(1)
+                    KeyEvent.KEYCODE_DPAD_DOWN -> surf(-1)
                     else -> restorePlayerFocus(toolbar)
                 }
                 true
@@ -594,12 +629,12 @@ import kotlinx.coroutines.*
                 }
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                     IptvTvPlayerHud(channel = channel, number = channelNumbers[channel.id] ?: 0,
-                        programmes = programmeInfo, status = error ?: if (retryNeeded || (loading && retryCount > 0)) "جارٍ إعادة الاتصال…" else if (loading) "جارٍ التحميل…" else if (isPlaying) "بث مباشر" else "متوقف مؤقتًا",
+                        programmes = programmeInfo, status = error ?: if (retryNeeded || (loading && retryCount > 0)) "جارٍ إعادة الاتصال…" else if (loading && satellite) "ضبط القناة…" else if (loading) "جارٍ التحميل…" else if (isPlaying) "بث مباشر" else "متوقف مؤقتًا",
                         videoHeight = videoHeight, audioLanguage = audioLanguage,
                         isFavorite = channel.id in collection.favorites,
                         logos = checkNotNull(tvLogos),
                         channelsModifier = Modifier.focusRequester(toolbar).then(guideOpener), focusChanged = { toolbarFocus = it }, channels = ::openGuide,
-                        interactive = !guide,
+                        interactive = !guide, tuner = satellite,
                         favorite = { favorite(channel); interaction++ },
                         channelStep = { step -> surf(step); restorePlayerFocus() },
                         tracks = { type, anchor, bounds -> trackReturnFocus = anchor; trackBounds = bounds; controls = true; interaction++; panel = type })
@@ -621,11 +656,13 @@ import kotlinx.coroutines.*
                 }
             }
         }
-        if (fullscreen && loading && error == null && !guide) CircularProgressIndicator(Modifier.align(Alignment.Center), color = Accent)
+        if (!satellite && fullscreen && loading && error == null && !guide) CircularProgressIndicator(Modifier.align(Alignment.Center), color = Accent)
         if (fullscreen && error != null && !guide) Column(Modifier.align(Alignment.Center).widthIn(max = 700.dp).background(Panel).padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Label(error!!, 16)
-            IptvButton(if (refreshing) "جارٍ تحديث الرابط…" else "تحديث الرابط وإعادة المحاولة", enabled = !refreshing) {
+            if (satellite) IptvButton("إعادة المحاولة") {
+                error = null; loading = true; attempt++; restorePlayerFocus()
+            } else IptvButton(if (refreshing) "جارٍ تحديث الرابط…" else "تحديث الرابط وإعادة المحاولة", enabled = !refreshing) {
                 if (!foreground || !eligible(channel)) return@IptvButton
                 if (television && android.os.SystemClock.elapsedRealtime() < retryNotBefore) {
                     retryNeeded = true; loading = true; return@IptvButton
@@ -654,17 +691,20 @@ import kotlinx.coroutines.*
         if (guide) {
             if (television) IptvTvChannelOverlay(channels, channel, televisionSection, { next, selectedSection ->
                 televisionSection = selectedSection; group = (selectedSection as? IptvChannelSection.Group)?.name
-                tune(next); closeGuide()
+                val keepGuide = satellite && next.id != channel.id
+                tune(next)
+                if (!keepGuide) closeGuide()
             }, ::closeGuide, categoryCounts = categoryCounts, lockedGroups = lockedGroups,
                 hiddenGroups = hiddenGroups, requestGroupAccess = requestGroupAccess, manageCategory = manageCategory,
                 manageSources = manageSources, canonicalNumbers = channelNumbers,
                 preparedGuide = guideSnapshot, logos = checkNotNull(tvLogos),
+                favorites = collection.favorites, toggleFavorite = favorite,
                 sectionChanged = { selected -> televisionSection = selected; group = (selected as? IptvChannelSection.Group)?.name })
             else IptvChannelGuide(channels, channel, group, false, { group = it }, {
                 tune(it); guide = false; restorePlayerFocus()
             }, { guide = false; restorePlayerFocus() })
         }
-        panel?.let { type ->
+        if (player != null) panel?.let { type ->
             val groups = tracks.groups.filter { it.type == type }; val first = remember(type) { FocusRequester() }
             val title = when (type) { C.TRACK_TYPE_VIDEO -> "جودة البث"; C.TRACK_TYPE_AUDIO -> "مسار الصوت"; else -> "الترجمة" }
             val options: @Composable ColumnScope.(close: () -> Unit) -> Unit = { close ->

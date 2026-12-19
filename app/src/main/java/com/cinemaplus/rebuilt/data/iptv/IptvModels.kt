@@ -59,7 +59,8 @@ data class IptvSource(
 }
 
 data class IptvChannel(val id: String, val sourceId: String, val name: String, val group: String,
-    val url: String, val logo: String? = null, val tvgId: String = "") {
+    val url: String, val logo: String? = null, val tvgId: String = "", val tuner: TunerStation? = null,
+    val fallbackLogo: String? = null) {
     override fun toString(): String = "IptvChannel(id=$id)"
 }
 data class IptvCatalog(val channels: List<IptvChannel>, val epgUrl: String? = null) {
