@@ -168,6 +168,16 @@ struct TVHomeView: View {
             featuredFocus = true
             resetFocus(in: showcaseScope)
         }
+        // A programmatic return from live TV must leave the native sidebar.
+        .task(id: router.restoreHomeFocus && router.tab == .home && hero != nil) {
+            guard router.restoreHomeFocus, router.tab == .home, hero != nil else { return }
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            guard !Task.isCancelled, (router.paths[.home] ?? []).isEmpty,
+                  player.selection == nil, router.popup == nil else { return }
+            scrollPosition.scrollTo(edge: .top)
+            featuredFocus = true
+            router.restoreHomeFocus = false
+        }
         .task(id: rotationKey) {
             guard canRotate, featured.count > 1 else { return }
             let revision = manualRevision

@@ -76,6 +76,7 @@ struct TVRootView: View {
         .disabled(router.popup != nil)
         .fullScreenCover(item: $player.selection) { selection in
             TVPlayerView(selection: selection)
+                .id(selection.id)
                 .environment(\.layoutDirection, .rightToLeft)
         }
             if let popup = router.popup {

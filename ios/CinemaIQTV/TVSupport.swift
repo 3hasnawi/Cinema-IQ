@@ -166,6 +166,11 @@ struct ErrorState: View {
 @MainActor final class TVRouter: ObservableObject {
     // Carry the visible carousel across the first native sidebar presentation.
     var initialHome: (source: String, featured: [Media], index: Int, seasons: [String: [Season]])?
+    @Published var restoreHomeFocus = false
+    func leaveLiveTV() {
+        restoreHomeFocus = true
+        tab = .home
+    }
     @Published var tab = TVTab.home
     var collections: [Shelf] = []
     var heroArtwork: (id: String, candidates: [String])?

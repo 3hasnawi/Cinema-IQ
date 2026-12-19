@@ -44,7 +44,7 @@ struct TVIPTVView: View {
                     HStack(spacing: 30) {
                         Button("إعادة المحاولة") { access.load(); store.readSources() }
                             .focused($focus, equals: "retry").accessibilityIdentifier("tv.iptv.storage.retry")
-                        Button("العودة إلى الرئيسية") { router.tab = .home }
+                        Button("العودة إلى الرئيسية") { router.leaveLiveTV() }
                             .focused($focus, equals: "return").accessibilityIdentifier("tv.iptv.return")
                     }
                 }.defaultFocus($focus, "return").onAppear { focus = "return" }
@@ -54,7 +54,7 @@ struct TVIPTVView: View {
                     Text("أضف رابط M3U أو اشتراك Xtream لفتح القنوات.")
                     HStack(spacing: 30) {
                         Button("إضافة مصدر") { modal = .add }.focused($focus, equals: "add").accessibilityIdentifier("tv.iptv.add")
-                        Button("العودة إلى الرئيسية") { router.tab = .home }.focused($focus, equals: "return")
+                        Button("العودة إلى الرئيسية") { router.leaveLiveTV() }.focused($focus, equals: "return")
                             .accessibilityIdentifier("tv.iptv.return")
                     }
                 }.defaultFocus($focus, "add").onAppear { focus = "add" }
@@ -90,7 +90,7 @@ struct TVIPTVView: View {
         }
         .onChange(of: router.tab) { _, tab in if tab == .iptv { leaving = false; enter() } }
         .onAppear { enter() }
-        .onExitCommand(perform: modal == nil && playing == nil && pinGroup == nil ? { router.tab = .home } : nil)
+        .onExitCommand(perform: modal == nil && playing == nil && pinGroup == nil ? { router.leaveLiveTV() } : nil)
         .fullScreenCover(item: $modal, onDismiss: { enter(); if store.sources.isEmpty { focus = "add" } }) { sheet in
             Group {
                 switch sheet {
@@ -105,7 +105,7 @@ struct TVIPTVView: View {
         }
         .fullScreenCover(item: $playing, onDismiss: {
             if manageOnDismiss { manageOnDismiss = false; modal = .sources }
-            else if leaving { router.tab = .home }
+            else if leaving { router.leaveLiveTV() }
             else { enter() }
         }) { channel in
             TVIPTVPlayerView(initial: channel, group: startGroup, onSources: { manageOnDismiss = true },
