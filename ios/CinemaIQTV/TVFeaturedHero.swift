@@ -55,11 +55,12 @@ struct TVFeaturedHero: View {
                         .transition(.opacity)
                         .contentShape(Rectangle())
                         .accessibilityHidden(true)
-                        .overlay {
-                            HeroRemoteTarget(openSidebar: openSidebar, title: media.title, position: "\(index + 1) من \(count)",
+                    }
+                    // Keep the focus target alive across animated artwork changes.
+                    .overlay {
+                        HeroRemoteTarget(openSidebar: openSidebar, title: media.title, position: "\(index + 1) من \(count)",
                                          select: { open(media) }, move: move)
                             .focused(focused)
-                        }
                     }
                     HStack(spacing: 20) {
                         Button {

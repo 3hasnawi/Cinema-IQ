@@ -114,6 +114,7 @@ struct TVHomeView: View {
                                            changeFeatured(by: step)
                                        })
                             .prefersDefaultFocus(openSidebar != nil, in: showcaseScope)
+                            .defaultFocus($featuredFocus, true, priority: openSidebar != nil ? .userInitiated : .automatic)
                             .frame(height: showcase, alignment: .bottomLeading)
                             .onScrollVisibilityChange(threshold: 0.72) { visible in
                                 if reduceMotion { belowFold = !visible }

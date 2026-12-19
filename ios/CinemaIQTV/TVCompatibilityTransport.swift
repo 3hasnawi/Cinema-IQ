@@ -114,6 +114,7 @@ struct TVCompatibilityTransport<Options: View>: View {
                     }.font(.system(size: 24, weight: .medium)).monospacedDigit()
                 }
                 .environment(\.layoutDirection, .leftToRight)
+                .disabled(transportTarget == nil)
                 .padding(.horizontal, 38).padding(.vertical, 22)
                 .background(.black.opacity(0.48), in: RoundedRectangle(cornerRadius: 40))
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 40))
@@ -159,7 +160,9 @@ struct TVCompatibilityTransport<Options: View>: View {
         .focusScope(focusScope)
         .defaultFocus($focus, transportTarget ?? "surface")
         .onChange(of: focus) { _, value in
-            if !popupVisible, let value, value != "surface" { transportTarget = value }
+            // Only an explicit remote command enters the transport. A focus update
+            // during presentation must not disable the full-screen playback surface.
+            if !popupVisible, transportTarget != nil, let value, value != "surface" { transportTarget = value }
         }
         .task {
             await Task.yield()

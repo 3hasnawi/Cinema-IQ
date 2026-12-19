@@ -66,9 +66,6 @@ struct TVRootView: View {
                 stack(.home) {
                     TVHomeView(launching: launching, openSidebar: { tabsActivated = true }, showcaseScope: homeScope)
                 }
-                .onExitCommand(perform: (router.paths[.home] ?? []).isEmpty && player.selection == nil ? {
-                    tabsActivated = true
-                } : nil)
             } else {
                 tabs
             }
